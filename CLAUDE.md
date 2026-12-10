@@ -39,7 +39,7 @@ Redis, FastAPI, React (Vite), Langfuse, pytest.
 9. Then update `docs/PROGRESS.md` (mark step done, note anything important for later steps).
 10. Git: ask me before committing. When I say yes, run `git add .` and
     `git commit -m "Step N: <short description>"`, then tell me to run `git push` myself.
-    Never commit `.env` or `.venv/`.
+    Never commit `.env` or `.venv/`. Do not add a Co-Authored-By line to commit messages.
 
 ## Project rules
 - Money uses `Decimal`, never float.

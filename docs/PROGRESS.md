@@ -3,7 +3,7 @@
 | Step | Status | Notes |
 |---|---|---|
 | 1. Setup + database | done (2026-12-11) | Postgres 16 + Redis 7 in Docker, 30 seeded orders, deterministic |
-| 2. Tool functions | not started | |
+| 2. Tool functions | done (2026-12-11) | 4 tools in `app/tools/`, 31 tests incl. concurrency |
 | 3. LLM + order agent | not started | |
 | 4. Router + LangGraph + checkpointing | not started | |
 | 5. Refund agent + approval gate | not started | |
@@ -34,3 +34,23 @@
 - Order/refund status are VARCHAR + CHECK constraints (not native PG enums), so the DB rejects bad values.
 - `Refund.idempotency_key` is UNIQUE; a duplicate insert raises `IntegrityError` (verified).
 - No refunds are seeded.
+
+### From Step 2
+- Pinned pydantic 2.14.4.
+- Tools: `from app.tools import get_order_status, list_customer_orders, initiate_refund, get_refund_status`.
+  Each opens its own short `SessionLocal()` session. All are wrapped by `@safe_tool` (`app/tools/_common.py`).
+- Result shape: `{"ok": True, ...}` or `{"ok": False, "error": <code>, "message": <text>}`. Error codes:
+  invalid_input, order_not_found, customer_not_found, order_not_delivered, refund_window_expired,
+  amount_exceeds_refundable, idempotency_key_conflict, database_error. Step 6 can count `ok: False` as failures.
+- Money is returned as strings ("2499.00"), dates as ISO strings, so results are JSON-safe for the LLM.
+  Amount input accepts str/Decimal/JSON number; Pydantic turns float 100.1 into exactly Decimal('100.1').
+- Inputs are normalised: order id is stripped and uppercased, email stripped and lowercased. Pydantic models use `extra="forbid"`.
+- `initiate_refund` order of checks: idempotency key FIRST (a retry returns the same refund with `duplicate: True`;
+  the same key with a different order or amount gives `idempotency_key_conflict`), then the order row is locked with
+  `SELECT ... FOR UPDATE`, then status, the 30-day window, and the remaining amount. Pending and approved refunds count
+  toward "already refunded"; rejected ones don't. `REFUND_WINDOW_DAYS` lives in `app/tools/refunds.py`.
+- Step 5 must build the idempotency key deterministically (thread_id + order_id), and the key must be 8-128 chars.
+- Tests: an autouse fixture in `tests/conftest.py` reseeds the DB before EVERY test (it wipes the dev DB). Finder
+  fixtures pick orders by query with a 1-day margin from the 30-day boundary. The race test widens the race window
+  with a monkeypatched sleep. Without that sleep it passed even with the lock removed (verified), so keep the sleep.
+- `python -m scripts.demo_tools` reseeds the DB and prints one call of each tool.
