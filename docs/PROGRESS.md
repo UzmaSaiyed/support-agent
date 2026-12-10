@@ -4,7 +4,7 @@
 |---|---|---|
 | 1. Setup + database | done (2026-12-11) | Postgres 16 + Redis 7 in Docker, 30 seeded orders, deterministic |
 | 2. Tool functions | done (2026-12-11) | 4 tools in `app/tools/`, 31 tests incl. concurrency |
-| 3. LLM + order agent | not started | |
+| 3. LLM + order agent | done (2026-12-11) | Gemini via `init_chat_model`, hand-written tool loop, fallback model |
 | 4. Router + LangGraph + checkpointing | not started | |
 | 5. Refund agent + approval gate | not started | |
 | 6. Human handoff | not started | |
@@ -54,3 +54,28 @@
   fixtures pick orders by query with a 1-day margin from the 30-day boundary. The race test widens the race window
   with a monkeypatched sleep. Without that sleep it passed even with the lock removed (verified), so keep the sleep.
 - `python -m scripts.demo_tools` reseeds the DB and prints one call of each tool.
+
+### From Step 3
+- LLM provider: Google Gemini (`LLM_PROVIDER=google_genai`, key in `.env` as `GOOGLE_API_KEY`).
+  Pinned langchain 1.5.3, langchain-core 1.9.3, langchain-google-genai 4.6.0. Installing these also pulled in
+  langgraph 1.3.2 (not pinned yet; pin it in Step 4).
+- Models (tested 2026-12-11): gemini-2.5-* return 404 "no longer available to new users", even though they appear
+  in the model list. gemini-3.8-flash / 3.5-flash were often overloaded (503/504). Defaults:
+  `LLM_MODEL=gemini-3.5-flash-lite`, `LLM_FALLBACK_MODEL=gemini-3.1-flash-lite`.
+- Gemini 3.x ignores `temperature` and warns about it, so `LLM_TEMPERATURE` is optional (empty = not sent).
+- `app/llm.py`: `get_chat_model(name)` (cached) and `get_model_with_tools(tools)`. Tools must be bound to EACH
+  model before `.with_fallbacks()`, because a RunnableWithFallbacks has no `bind_tools`. If both models fail,
+  LangChain re-raises the PRIMARY's error, which hides the fallback's error. Remember this when debugging.
+- Gemini can return `AIMessage.content` as a list of blocks, so always read `msg.text` (a property in core 1.x),
+  not `msg.content`.
+- `app/agents/lc_tools.py`: the LLM-facing arg schemas use plain `str` fields. The real validation stays inside
+  the Step 2 tools, so bad args give `ok: False` results, not exceptions. `initiate_refund` is NOT wrapped yet:
+  Step 5 must inject the idempotency key in code, never let the LLM choose it.
+- `app/agents/order_agent.py`: `run_order_agent(history, model=None, tools=..., on_tool_call=None)` returns only
+  the NEW messages. The system prompt is added on each call, not stored in history. MAX_TOOL_ROUNDS=5, then a
+  safe fallback reply. Unknown tool names and LangChain arg errors become error results. Step 4 can reuse
+  SYSTEM_PROMPT and ORDER_AGENT_TOOLS when the loop moves into LangGraph.
+- Tests: offline tests use `ScriptedModel` (GenericFakeChatModel + a no-op bind_tools) in
+  `tests/test_order_agent.py`. Live tests are marked `@pytest.mark.llm` and skipped without `GOOGLE_API_KEY`
+  (run `pytest -q -m "not llm"` to skip them). Each live test makes about 2 API calls.
+- PowerShell gotcha: `python -c "..."` loses inner double quotes, so put multi-line checks in a .py file.

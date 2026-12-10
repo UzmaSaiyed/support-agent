@@ -17,6 +17,20 @@ load_dotenv()
 class Settings:
     database_url: str
     redis_url: str
+    # Which LLM to use. Switching provider = change LLM_PROVIDER/LLM_MODEL in .env (+ install
+    # that provider's package and set its API key). No code changes.
+    # Provider names are LangChain's: google_genai, anthropic, openai, groq.
+    llm_provider: str
+    llm_model: str
+    # Used when the main model errors (e.g. "503 high demand"). Empty = no fallback.
+    llm_fallback_model: str | None
+    # Empty = don't send temperature (Gemini 3.x ignores it). Set 0 for other providers.
+    llm_temperature: float | None
+
+
+def _optional(name: str) -> str | None:
+    # Treat "LLM_TEMPERATURE=" (empty) the same as not set.
+    return os.getenv(name) or None
 
 
 def _require(name: str) -> str:
@@ -30,4 +44,16 @@ def _require(name: str) -> str:
 settings = Settings(
     database_url=_require("DATABASE_URL"),
     redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+    llm_provider=os.getenv("LLM_PROVIDER", "google_genai"),
+    # Defaults chosen by testing on 2026-12-11: gemini-2.5-* give 404 ("no longer available
+    # to new users"); 3.8-flash was often overloaded (503/504); 3.5-flash-lite and
+    # 3.1-flash-lite answered reliably. A fallback should be a DIFFERENT model, so one
+    # model being overloaded doesn't take both down.
+    llm_model=os.getenv("LLM_MODEL", "gemini-3.5-flash-lite"),
+    llm_fallback_model=os.getenv("LLM_FALLBACK_MODEL", "gemini-3.1-flash-lite") or None,
+    llm_temperature=float(t) if (t := _optional("LLM_TEMPERATURE")) else None,
 )
+
+# API keys are NOT stored in Settings on purpose. Each provider package reads its own
+# key from the environment (GOOGLE_API_KEY, ANTHROPIC_API_KEY, ...), and load_dotenv()
+# above has already put .env into the environment. Fewer copies of a secret = fewer leaks.
