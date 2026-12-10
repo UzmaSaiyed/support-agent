@@ -10,6 +10,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
+from pydantic import BaseModel
 
 from app.config import settings
 
@@ -49,4 +50,18 @@ def get_model_with_tools(tools: Sequence[BaseTool]) -> Runnable:
     if not settings.llm_fallback_model:
         return primary
     fallback = get_chat_model(settings.llm_fallback_model).bind_tools(tools)
+    return primary.with_fallbacks([fallback])
+
+
+def get_structured_model(schema: type[BaseModel]) -> Runnable:
+    """Model that must answer as an instance of `schema` (a Pydantic class), with fallback.
+
+    with_structured_output sends the schema to the model and parses the reply into the
+    Pydantic class, so our code gets e.g. RouteDecision(intent="refund"), not free text.
+    Same rule as tools: apply it to each model BEFORE adding the fallback.
+    """
+    primary = get_chat_model().with_structured_output(schema)
+    if not settings.llm_fallback_model:
+        return primary
+    fallback = get_chat_model(settings.llm_fallback_model).with_structured_output(schema)
     return primary.with_fallbacks([fallback])

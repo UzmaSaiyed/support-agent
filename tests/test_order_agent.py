@@ -9,28 +9,11 @@ import os
 import re
 
 import pytest
-from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agents.lc_tools import ORDER_AGENT_TOOLS
 from app.agents.order_agent import FALLBACK_REPLY, MAX_TOOL_ROUNDS, run_order_agent
-
-
-class ScriptedModel(GenericFakeChatModel):
-    """Fake chat model that returns pre-written AIMessages in order.
-
-    GenericFakeChatModel has no bind_tools, so we add one that just records the tools.
-    """
-
-    bound_tools: list = []
-
-    def bind_tools(self, tools, **kwargs):
-        self.bound_tools = list(tools)
-        return self
-
-
-def tool_call(name: str, args: dict, call_id: str = "call_1") -> AIMessage:
-    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
+from tests.fakes import BrokenModel, ScriptedModel, tool_call
 
 
 def run(script: list[AIMessage], question: str = "Where is my order?"):
@@ -113,13 +96,6 @@ def test_loop_stops_after_max_rounds():
     new, calls, _ = run(script)
     assert len(calls) == MAX_TOOL_ROUNDS
     assert new[-1].text == FALLBACK_REPLY
-
-
-class BrokenModel(ScriptedModel):
-    """Fake model that always fails, like a real model returning '503 high demand'."""
-
-    def _generate(self, *args, **kwargs):
-        raise RuntimeError("503 UNAVAILABLE: model overloaded")
 
 
 def test_fallback_model_is_used_when_primary_fails(monkeypatch):

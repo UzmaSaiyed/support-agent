@@ -62,3 +62,5 @@ get_refund_status_tool = StructuredTool.from_function(
 # in Step 5 for the refund agent only.
 
 ORDER_AGENT_TOOLS = [get_order_status_tool, list_customer_orders_tool, get_refund_status_tool]
+# Refund agent (Step 4, read-only for now). Step 5 adds a wrapped initiate_refund here.
+REFUND_AGENT_TOOLS = [get_order_status_tool, get_refund_status_tool]
