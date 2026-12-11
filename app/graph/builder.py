@@ -1,12 +1,18 @@
 """Builds the support graph:
 
-    START -> router --(intent)--> order_agent  <-> order_tools   -> END
-                               -> refund_agent <-> refund_tools  -> END
-                                                   refund_tools --(new pending refund)-->
-                                                       refund_submitted -> approval_gate -> END
-                               -> handoff                        -> END
+    START -> router --(intent)--> order_agent   <-> order_tools  -> assess_turn
+                               -> refund_agent  <-> refund_tools -> assess_turn
+                                                    refund_tools --(new pending refund)-->
+                                                        refund_submitted -> approval_gate -> END
+                               -> general_agent                  -> assess_turn
+                               -> handoff  (angry / asks for a person / complaint / technical /
+                                            already with a human)             -> END
+                               -> assess_turn (router LLM down)
+    assess_turn --(2 failed turns in a row)--> handoff, else END
 
 approval_gate pauses the graph with interrupt() until a human decides (approvals CLI).
+handoff writes a summary, opens a ticket and the bot steps back until staff close it
+(handoffs CLI).
 
 See docs/graph.md for the drawn version (python -m scripts.draw_graph).
 """
@@ -21,14 +27,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from app.agents import order_agent, refund_agent
+from app.agents import general_agent, order_agent, refund_agent
+from app.agents.general_agent import GeneralReply
 from app.agents.lc_tools import ORDER_AGENT_TOOLS, REFUND_AGENT_TOOLS
 from app.config import settings
+from app.graph.handoff import TicketSummary, after_assess, assess_turn, make_handoff_node
 from app.graph.nodes import (
     after_refund_tools,
     approval_gate,
-    handoff_placeholder,
     make_agent_node,
+    make_general_node,
     make_router_node,
     refund_submitted,
     route_by_intent,
@@ -42,9 +50,16 @@ def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     router_llm: Runnable | None = None,
     agent_model: BaseChatModel | None = None,
+    general_llm: Runnable | None = None,
+    summary_llm: Runnable | None = None,
 ) -> CompiledStateGraph:
-    """Wire nodes and edges. router_llm / agent_model are injectable so tests can use fakes."""
+    """Wire nodes and edges. The models are injectable so tests can use fakes.
+
+    general_llm must return a GeneralReply, summary_llm a TicketSummary (structured output).
+    """
     router_llm = router_llm or get_structured_model(RouteDecision)
+    general_llm = general_llm or get_structured_model(GeneralReply)
+    summary_llm = summary_llm or get_structured_model(TicketSummary)
 
     def llm_for(tools):
         return agent_model.bind_tools(tools) if agent_model else get_model_with_tools(tools)
@@ -60,18 +75,26 @@ def build_graph(
     g.add_node("refund_tools", ToolNode(REFUND_AGENT_TOOLS))
     g.add_node("refund_submitted", refund_submitted)
     g.add_node("approval_gate", approval_gate)
-    g.add_node("handoff", handoff_placeholder)
+    g.add_node("general_agent", make_general_node(general_agent.SYSTEM_PROMPT, general_llm))
+    g.add_node("assess_turn", assess_turn)
+    g.add_node("handoff", make_handoff_node(summary_llm))
 
     g.add_edge(START, "router")
     # Conditional edge: route_by_intent returns a node name; the list documents the options
     # (and lets LangGraph draw the arrows).
-    # END: the router's models all failed, it already replied "please try again".
-    g.add_conditional_edges("router", route_by_intent, ["order_agent", "refund_agent", "handoff", END])
+    # assess_turn: the router's models all failed (it already replied "please try again");
+    # that still counts as a failed turn.
+    g.add_conditional_edges(
+        "router", route_by_intent, ["order_agent", "refund_agent", "general_agent", "handoff", "assess_turn"]
+    )
 
     # The Step 3 loop, as edges: agent asked for tools? -> run them -> back to the agent.
-    # tools_condition returns "tools" if the last AIMessage has tool calls, else END.
+    # tools_condition returns "tools" if the last AIMessage has tool calls, else END. The
+    # mapping sends that "END" to assess_turn: every finished bot turn is checked for failure.
     for agent, tools in (("order_agent", "order_tools"), ("refund_agent", "refund_tools")):
-        g.add_conditional_edges(agent, tools_condition, {"tools": tools, END: END})
+        g.add_conditional_edges(agent, tools_condition, {"tools": tools, END: "assess_turn"})
+    g.add_edge("general_agent", "assess_turn")
+    g.add_conditional_edges("assess_turn", after_assess, ["handoff", END])
     g.add_edge("order_tools", "order_agent")
 
     # Refund tools: a NEW pending refund goes to the human gate; anything else (lookups,

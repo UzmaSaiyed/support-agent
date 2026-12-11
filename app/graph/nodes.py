@@ -7,7 +7,6 @@ from typing import Literal
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable, RunnableConfig
-from langgraph.graph import END
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
@@ -15,6 +14,8 @@ from app import tools
 
 # Same safety limit and reply as the Step 3 loop: max tool rounds per customer message.
 from app.agents.order_agent import FALLBACK_REPLY, MAX_TOOL_ROUNDS
+from app.agents.general_agent import UNKNOWN_FACT_REPLY, GeneralReply
+from app.graph.handoff import handoff_reason
 from app.graph.router import RouteDecision, classify, clean_email
 from app.graph.state import SupportState
 
@@ -25,12 +26,6 @@ LLM_UNAVAILABLE_REPLY = (
     "Sorry, I'm having trouble answering right now because our assistant is very busy. "
     "Please try again in a minute."
 )
-
-HANDOFF_REPLY = (
-    "Thanks for your patience. I'm passing your message to a member of our support team, "
-    "who will get back to you as soon as possible."
-)
-
 
 def _last_human_index(messages: Sequence[AnyMessage]) -> int:
     for i in range(len(messages) - 1, -1, -1):
@@ -70,8 +65,20 @@ def make_router_node(router_llm: Runnable) -> Callable[[SupportState], dict]:
             # cleanly, and the conversation isn't left with a crashed step in its checkpoint.
             # The full traceback still goes to the log, so real bugs stay visible.
             logger.exception("Router failed: no model could classify the message")
-            return {"intent": None, "messages": [AIMessage(content=LLM_UNAVAILABLE_REPLY)]}
-        update = {"intent": decision.intent, "sentiment": decision.sentiment}
+            return {
+                "intent": None,
+                "wants_human": False,
+                # Counts as a failed turn (Step 6): two outages in a row -> a human takes over.
+                "turn_failure": "llm_unavailable",
+                "messages": [AIMessage(content=LLM_UNAVAILABLE_REPLY)],
+            }
+        # turn_failure=None: the router runs first in EVERY turn, so this resets the marker.
+        update = {
+            "intent": decision.intent,
+            "sentiment": decision.sentiment,
+            "wants_human": decision.wants_human,
+            "turn_failure": None,
+        }
         # Only overwrite the stored email when a NEW valid one was given.
         if email := clean_email(decision.customer_email):
             update["customer_email"] = email
@@ -81,10 +88,19 @@ def make_router_node(router_llm: Runnable) -> Callable[[SupportState], dict]:
 
 
 def route_by_intent(state: SupportState) -> str:
-    """Conditional edge: returns the NAME of the next node. Plain Python, no LLM."""
+    """Conditional edge: returns the NAME of the next node. Plain Python, no LLM.
+
+    Order of checks:
+    1. Router failed -> assess_turn (it apologised already; the outage counts as a failure).
+    2. A human already owns this chat -> handoff (adds the message to the open ticket).
+    3. A handoff rule fires (angry, asks for a person, complaint, technical) -> handoff.
+    4. Otherwise the specialist agent for the intent.
+    """
     if state.get("intent") is None:
-        return END  # the router couldn't classify and already apologised
-    return {"order": "order_agent", "refund": "refund_agent"}.get(state["intent"], "handoff")
+        return "assess_turn"
+    if state.get("needs_human") or handoff_reason(state):
+        return "handoff"
+    return {"order": "order_agent", "refund": "refund_agent"}.get(state["intent"], "general_agent")
 
 
 def make_agent_node(system_prompt: str, llm_with_tools: Runnable) -> Callable[[SupportState], dict]:
@@ -92,7 +108,7 @@ def make_agent_node(system_prompt: str, llm_with_tools: Runnable) -> Callable[[S
 
     def agent(state: SupportState) -> dict:
         if tool_rounds_this_turn(state["messages"]) >= MAX_TOOL_ROUNDS:
-            return {"messages": [AIMessage(content=FALLBACK_REPLY)]}
+            return {"turn_failure": "tool_limit", "messages": [AIMessage(content=FALLBACK_REPLY)]}
 
         prompt = system_prompt
         if email := state.get("customer_email"):
@@ -105,15 +121,32 @@ def make_agent_node(system_prompt: str, llm_with_tools: Runnable) -> Callable[[S
         except Exception:  # noqa: BLE001  (same reasoning as in the router)
             logger.exception("Agent failed: no model could answer")
             # No tool calls in this message, so tools_condition ends the turn.
-            return {"messages": [AIMessage(content=LLM_UNAVAILABLE_REPLY)]}
+            return {"turn_failure": "llm_unavailable", "messages": [AIMessage(content=LLM_UNAVAILABLE_REPLY)]}
         return {"messages": [ai_msg]}
 
     return agent
 
 
-def handoff_placeholder(state: SupportState) -> dict:
-    """Step 4 placeholder. Step 6 replaces it: LLM summary + handoff ticket in the DB."""
-    return {"needs_human": True, "messages": [AIMessage(content=HANDOFF_REPLY)]}
+def make_general_node(system_prompt: str, general_llm: Runnable) -> Callable[[SupportState], dict]:
+    """Greetings / small talk (Step 6). No tools, so it knows NO store facts.
+
+    The "don't invent store facts" rule is enforced HERE, in code: if the model says the
+    answer needs store facts, its text is thrown away and the fixed UNKNOWN_FACT_REPLY is
+    sent. So "Yes, we sell gift cards!" can't reach the customer even if the model wrote it.
+    """
+
+    def general_agent(state: SupportState) -> dict:
+        try:
+            answer: GeneralReply = general_llm.invoke(
+                [SystemMessage(system_prompt), *agent_view(state["messages"])]
+            )
+        except Exception:  # noqa: BLE001  (same reasoning as in the router)
+            logger.exception("General agent failed: no model could answer")
+            return {"turn_failure": "llm_unavailable", "messages": [AIMessage(content=LLM_UNAVAILABLE_REPLY)]}
+        text = UNKNOWN_FACT_REPLY if answer.needs_store_facts or not answer.reply.strip() else answer.reply
+        return {"messages": [AIMessage(content=text)]}
+
+    return general_agent
 
 
 # ---------------------------------------------------------------------------------------
@@ -177,7 +210,8 @@ def refund_submitted(state: SupportState) -> dict:
         f"on order {refund['order_id']}. A member of our team will review it, and I'll let you "
         "know the decision right here."
     )
-    return {"pending_refund": refund, "messages": [AIMessage(content=text)]}
+    # A refund request was submitted: the bot solved this turn, so the failure streak resets.
+    return {"pending_refund": refund, "failed_attempts": 0, "messages": [AIMessage(content=text)]}
 
 
 def decision_message(refund: dict) -> str:

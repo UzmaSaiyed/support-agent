@@ -23,14 +23,20 @@ intent:
 - refund: wants money back, a refund, a return, or the status of a refund. Also a damaged/wrong
   item when the customer wants it fixed with a refund or return.
 - technical: problems with the website or app: login, password, payment page errors, app crashes.
-- complaint: a complaint about service quality, staff, or the store in general, or asking to
-  speak to a human/manager, without a specific order or refund request.
-- other: greetings, thanks, general questions, anything not covered above.
+- complaint: a complaint about service quality, staff, or the store in general, without a
+  specific order or refund request.
+- other: greetings, thanks, general questions (products, prices, delivery times, payment
+  options), anything not covered above.
 
 sentiment of the latest message:
 - calm: neutral or friendly.
 - upset: unhappy, disappointed, impatient, but polite.
 - angry: shouting (CAPS), insults, threats (legal action, social media), repeated strong frustration.
+
+wants_human: true if the latest message asks to talk to a person (a human, an agent, a manager,
+"real person", "your team"), OR accepts the assistant's offer to connect them with the team
+(e.g. the assistant asked "Would you like me to connect you with a member of our team?" and the
+customer says "yes please"). Otherwise false. Set intent as usual, independently of this.
 
 customer_email: the email address if the customer wrote one in the LATEST message, else null.
 
@@ -46,6 +52,12 @@ class RouteDecision(BaseModel):
 
     intent: Intent = Field(description="What the customer's latest message is about.")
     sentiment: Sentiment = Field(description="How the customer feels in the latest message.")
+    # Separate from intent: "refund ORD-1008, and I want a real person" is intent=refund
+    # AND wants a human. One intent field could only say one of the two.
+    wants_human: bool = Field(
+        default=False,
+        description="True if the customer asks for a person, or accepts an offer to be connected to the team.",
+    )
     customer_email: str | None = Field(
         default=None, description="Email address written in the latest message, or null."
     )

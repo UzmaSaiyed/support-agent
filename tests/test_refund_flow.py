@@ -146,7 +146,7 @@ def test_policy_breaking_refund_never_reaches_a_human(request, order_fixture, am
     state, nodes = say(graph, config, "refund please")
 
     # refused -> back to the agent, never to refund_submitted / approval_gate
-    assert nodes == ["router", "refund_agent", "refund_tools", "refund_agent"]
+    assert nodes == ["router", "refund_agent", "refund_tools", "refund_agent", "assess_turn"]
     assert graph.get_state(config).interrupts == ()
     assert refund_rows() == []
     tool_result = json.loads(state["messages"][-2].content)

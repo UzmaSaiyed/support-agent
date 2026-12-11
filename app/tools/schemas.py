@@ -79,3 +79,25 @@ class RefundDecisionInput(_ToolInput):
     refund_id: Annotated[int, Field(gt=0)]
     decision: Literal["approved", "rejected"]
     note: Annotated[str, BeforeValidator(_clean_str), Field(max_length=500)] | None = None
+
+
+# --- Step 6: handoff tickets (graph code and staff only, never an LLM tool) ---
+
+HandoffReasonCode = Literal["asked_for_human", "angry", "complaint", "technical", "repeated_failures"]
+
+
+class HandoffTicketInput(_ToolInput):
+    thread_id: Annotated[str, BeforeValidator(_clean_str), Field(min_length=1, max_length=128)]
+    # Optional: many customers never give their email before asking for a human.
+    customer_email: Email | None = None
+    reason: HandoffReasonCode
+    summary: Annotated[str, BeforeValidator(_clean_str), Field(min_length=1, max_length=4000)]
+
+
+class TicketIdInput(_ToolInput):
+    ticket_id: Annotated[int, Field(gt=0)]
+
+
+class CloseTicketInput(_ToolInput):
+    ticket_id: Annotated[int, Field(gt=0)]
+    note: Annotated[str, BeforeValidator(_clean_str), Field(max_length=500)] | None = None

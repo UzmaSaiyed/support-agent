@@ -69,3 +69,29 @@ def fake_router(decisions: Iterable[RouteDecision]) -> RunnableLambda:
     """Stands in for the router LLM: returns the given decisions one per call."""
     it = iter(decisions)
     return RunnableLambda(lambda _messages: next(it))
+
+
+def fake_general(reply: str, needs_store_facts: bool = False) -> RunnableLambda:
+    """Stands in for the general agent's structured-output LLM (always the same answer)."""
+    from app.agents.general_agent import GeneralReply
+
+    return RunnableLambda(lambda _messages: GeneralReply(reply=reply, needs_store_facts=needs_store_facts))
+
+
+def fake_summary(
+    problem: str = "Customer needs help.", what_was_tried: str = "Nothing yet.", calls: list | None = None
+) -> RunnableLambda:
+    """Stands in for the handoff summary LLM. Pass `calls=[]` to record what it received."""
+    from app.graph.handoff import TicketSummary
+
+    def run(messages):
+        if calls is not None:
+            calls.append(messages)
+        return TicketSummary(problem=problem, what_was_tried=what_was_tried)
+
+    return RunnableLambda(run)
+
+
+def broken_runnable(_messages):
+    """For RunnableLambda(broken_runnable): fails like a model whose every attempt is down."""
+    raise RuntimeError("503 UNAVAILABLE: model overloaded")

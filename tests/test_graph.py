@@ -10,9 +10,9 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.graph.builder import build_graph, postgres_checkpointer
-from app.graph.nodes import FALLBACK_REPLY, HANDOFF_REPLY, MAX_TOOL_ROUNDS
+from app.graph.nodes import FALLBACK_REPLY, MAX_TOOL_ROUNDS
 from app.graph.router import RouteDecision
-from tests.fakes import fake_router, scripted, tool_call
+from tests.fakes import fake_general, fake_router, fake_summary, scripted, tool_call
 
 ORDER = RouteDecision(intent="order", sentiment="calm")
 REFUND = RouteDecision(intent="refund", sentiment="calm")
@@ -38,8 +38,8 @@ def test_order_question_goes_to_order_agent_and_uses_real_tool(recent_delivered_
     graph = build_graph(InMemorySaver(), fake_router([ORDER]), model)
     state, nodes = say(graph, new_config(), f"Where is {recent_delivered_order.id}?")
 
-    # router -> agent asks for tool -> tools run -> agent answers -> END
-    assert nodes == ["router", "order_agent", "order_tools", "order_agent"]
+    # router -> agent asks for tool -> tools run -> agent answers -> assess_turn -> END
+    assert nodes == ["router", "order_agent", "order_tools", "order_agent", "assess_turn"]
     assert state["intent"] == "order" and state["sentiment"] == "calm"
     tool_msg = next(m for m in state["messages"] if isinstance(m, ToolMessage))
     assert json.loads(tool_msg.content)["tracking_number"] == recent_delivered_order.tracking_number
@@ -50,7 +50,7 @@ def test_refund_question_goes_to_refund_agent():
     model = scripted(AIMessage(content="Which order is it?"))
     graph = build_graph(InMemorySaver(), fake_router([REFUND]), model)
     _, nodes = say(graph, new_config(), "I want my money back")
-    assert nodes == ["router", "refund_agent"]
+    assert nodes == ["router", "refund_agent", "assess_turn"]
 
 
 def test_refund_agent_gets_request_refund_but_not_raw_initiate_refund():
@@ -64,15 +64,29 @@ def test_refund_agent_gets_request_refund_but_not_raw_initiate_refund():
     assert "initiate_refund" not in names
 
 
-def test_other_intents_go_to_handoff():
-    for intent in ("technical", "complaint", "other"):
-        decision = RouteDecision(intent=intent, sentiment="angry")
-        graph = build_graph(InMemorySaver(), fake_router([decision]), scripted())
-        state, nodes = say(graph, new_config(), "THIS APP IS BROKEN")
+def test_technical_and_complaint_go_to_handoff():
+    # Step 6: no agent exists for these yet, so a person handles them (ticket + summary).
+    for intent in ("technical", "complaint"):
+        decision = RouteDecision(intent=intent, sentiment="calm")
+        graph = build_graph(InMemorySaver(), fake_router([decision]), scripted(), summary_llm=fake_summary())
+        state, nodes = say(graph, new_config(), "The app crashes when I log in")
 
         assert nodes == ["router", "handoff"], intent
         assert state["needs_human"] is True
-        assert state["messages"][-1].text == HANDOFF_REPLY
+        assert state["handoff_reason"] == intent
+        assert f"ticket #{state['handoff_ticket_id']}" in state["messages"][-1].text
+
+
+def test_other_intent_goes_to_general_agent_not_handoff():
+    # Step 6: "hi" no longer creates a ticket.
+    graph = build_graph(
+        InMemorySaver(), fake_router([RouteDecision(intent="other", sentiment="calm")]), scripted(),
+        general_llm=fake_general("Hello! How can I help?"),
+    )
+    state, nodes = say(graph, new_config(), "hi")
+    assert nodes == ["router", "general_agent", "assess_turn"]
+    assert not state.get("needs_human")
+    assert state["messages"][-1].text == "Hello! How can I help?"
 
 
 def test_memory_between_turns_and_email_is_remembered():

@@ -19,7 +19,12 @@ def main() -> None:
         "- **refund_submitted**: fixed message 'request submitted' (runs only for a NEW pending refund).\n"
         "- **approval_gate**: pauses with interrupt() until a human approves/rejects "
         "(scripts.approvals_cli), then tells the customer.\n"
-        "- **handoff**: placeholder for now (Step 6 adds the summary + ticket).\n"
+        "- **general_agent**: greetings/small talk, no tools; never invents store facts "
+        "(code replaces such answers with a fixed 'I don't know, want a human?').\n"
+        "- **assess_turn**: end of every bot turn; counts failed turns in a row (code, no LLM).\n"
+        "- **handoff**: LLM summary + ticket in `handoff_tickets`; the bot steps back until staff "
+        "close it (scripts.handoffs_cli). Triggers: angry, asks for a person, complaint, technical, "
+        "2 failed turns in a row.\n"
         "- Dotted arrows are conditional edges (chosen at runtime).\n\n"
         f"```mermaid\n{mermaid}```\n",
         encoding="utf-8",

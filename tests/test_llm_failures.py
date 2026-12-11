@@ -63,7 +63,7 @@ def test_503_on_primary_falls_back_for_router_and_agent(use_models, caplog):
     with caplog.at_level(logging.WARNING, logger="app.llm"):
         state, nodes = say(graph, new_config(), "Where is my order?")
 
-    assert nodes == ["router", "order_agent"]
+    assert nodes == ["router", "order_agent", "assess_turn"]
     assert state["intent"] == "order"
     assert state["messages"][-1].text == "Your order is on its way."
     assert len(primary.calls) == 2  # router tried the primary, then the agent did
@@ -80,7 +80,8 @@ def test_all_models_down_gives_polite_reply_and_chat_recovers(use_models, caplog
     with caplog.at_level(logging.WARNING):
         state, nodes = say(build_graph(saver), config, "I want a refund for ORD-1008")
 
-    assert nodes == ["router"]  # no agent ran: nothing to route on
+    assert nodes == ["router", "assess_turn"]  # no agent ran; the outage counts as a failed turn
+    assert state["failed_attempts"] == 1
     assert state["messages"][-1].text == LLM_UNAVAILABLE_REPLY
     assert "UNAVAILABLE" not in state["messages"][-1].text  # no raw error for the customer
     # Both models' failures are visible in the log (the fallback's isn't hidden anymore).
@@ -93,7 +94,7 @@ def test_all_models_down_gives_polite_reply_and_chat_recovers(use_models, caplog
     # Models are back: the same conversation continues normally.
     use_models(scripted(route_as("order"), AIMessage(content="Here you go.")), scripted())
     state, nodes = say(build_graph(saver), config, "trying again: where is ORD-1008?")
-    assert nodes == ["router", "order_agent"]
+    assert nodes == ["router", "order_agent", "assess_turn"]
     assert state["messages"][-1].text == "Here you go."
 
 
@@ -103,5 +104,6 @@ def test_agent_models_down_after_routing_gives_polite_reply(use_models):
 
     state, nodes = say(graph, new_config(), "refund ORD-1008 please")
 
-    assert nodes == ["router", "refund_agent"]  # polite reply has no tool calls -> END
+    assert nodes == ["router", "refund_agent", "assess_turn"]  # polite reply has no tool calls
+    assert state["failed_attempts"] == 1
     assert state["messages"][-1].text == LLM_UNAVAILABLE_REPLY

@@ -9,7 +9,7 @@ import enum
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, Text, func
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Numeric, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -122,3 +122,48 @@ class Refund(Base):
     decision_note: Mapped[str | None] = mapped_column(Text)
 
     order: Mapped[Order] = relationship(back_populates="refunds")
+
+
+class HandoffReason(str, enum.Enum):
+    asked_for_human = "asked_for_human"
+    angry = "angry"
+    complaint = "complaint"
+    technical = "technical"
+    repeated_failures = "repeated_failures"
+
+
+class TicketStatus(str, enum.Enum):
+    open = "open"
+    closed = "closed"
+
+
+class HandoffTicket(Base):
+    """A conversation handed to a human (Step 6). Staff read the summary instead of the whole chat."""
+
+    __tablename__ = "handoff_tickets"
+    __table_args__ = (
+        # PARTIAL unique index: thread_id must be unique only among OPEN tickets. So one
+        # conversation can have many closed tickets over time, but never two open ones,
+        # even if two requests race. Same idea as Refund.idempotency_key: the DB guarantees it.
+        Index(
+            "uq_handoff_one_open_per_thread",
+            "thread_id",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The conversation to hand back to the bot when the ticket is closed.
+    thread_id: Mapped[str] = mapped_column(String(128), index=True)
+    customer_email: Mapped[str | None] = mapped_column(String(255))
+    reason: Mapped[HandoffReason] = mapped_column(_str_enum(HandoffReason, "handoff_reason"))
+    summary: Mapped[str] = mapped_column(Text)
+    status: Mapped[TicketStatus] = mapped_column(
+        _str_enum(TicketStatus, "ticket_status"), default=TicketStatus.open
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Changes when the customer writes again while the ticket is open (summary refreshed).
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    close_note: Mapped[str | None] = mapped_column(Text)

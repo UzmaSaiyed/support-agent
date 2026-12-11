@@ -7,7 +7,7 @@
 | 3. LLM + order agent | done (2026-12-11) | Gemini via `init_chat_model`, hand-written tool loop, fallback model |
 | 4. Router + LangGraph + checkpointing | done (2026-12-11) | router → order/refund agents or handoff; Postgres checkpointer; crash test passes |
 | 5. Refund agent + approval gate | done (2026-12-11) | `request_refund` (key in code), `interrupt()` gate, approvals CLI resumes chats |
-| 6. Human handoff | not started | |
+| 6. Human handoff | done (2026-12-11) | `handoff_tickets` table, rules in code, LLM summary + code fallback, general agent, handoffs CLI |
 | 7. MCP server + allow-lists | not started | |
 | 8. FastAPI + Redis | not started | |
 | 9. React frontend | not started | |
@@ -179,3 +179,39 @@
   dev DB on purpose.
 - Live tests are sensitive to Gemini quota: back-to-back full runs got 429 RESOURCE_EXHAUSTED (primary) plus 503
   (fallback). That is the API, not our code. Wait a few minutes or run `pytest -q -m "not llm"`.
+
+### From Step 6
+- No new packages, no new .env variables.
+- Table `handoff_tickets` (`HandoffTicket`): reason/status are VARCHAR + CHECK. A PARTIAL unique index
+  (`thread_id WHERE status='open'`) allows at most one open ticket per conversation. A DB made before Step 6 needs
+  `python -m scripts.seed_db` (wipes dev data) or `Base.metadata.create_all(engine)` (adds only missing tables).
+- Ticket functions in `app/tools/handoffs.py` (graph code and staff only, never LLM tools): `open_handoff_ticket`
+  (updates the open ticket if one exists: `already_open=True`, keeps the FIRST reason), `get_ticket`,
+  `list_open_tickets`, `close_ticket` (row lock; closing twice gives ok + `already_closed`).
+- Rules in `app/graph/handoff.py`: `handoff_reason(state)` = wants_human > angry > complaint/technical >
+  failed_attempts >= 2. Used by `route_by_intent` AND the handoff node. `RouteDecision.wants_human` is a separate
+  field (refund intent + "I want a person" are both possible). It is also true when the customer accepts the bot's
+  offer of a human.
+- Failure counting: every bot turn ends in the `assess_turn` node (the agents' tools_condition END maps there).
+  `classify_turn`: failed = `turn_failure` set (llm_unavailable / tool_limit) or the LAST tool result of the turn is
+  an error that isn't a policy refusal; ok (last tool result ok, or a policy refusal) resets the count to 0; no tools =
+  neutral. 2 in a row -> handoff. `turn_failure` is reset by the router each turn. Router LLM down -> assess_turn
+  (counts). `refund_submitted` resets the count too.
+- Handoff node: the summary LLM returns `TicketSummary(problem, what_was_tried)`. Code adds reason, email, mood,
+  order ids (regex) and the last message. If the LLM fails, it uses `fallback_summary` (code only). If the DB save
+  fails, it sends `HANDOFF_FAILED_REPLY` and needs_human stays False. The reply to the customer is a fixed template.
+- After a handoff, `needs_human=True`: every new message goes to handoff and is added to the same ticket. Closing
+  the ticket with `app/handoffs.py::close_and_release` runs `graph.update_state(..., as_node="handoff")` to set
+  needs_human False, so the bot answers again. It won't release a chat whose state points at a newer ticket.
+  Step 8 (API) must show the customer the "with a human" state; Step 9 (admin inbox) should reuse
+  `close_and_release`.
+- Intent `other` -> `general_agent` (no tools, structured `GeneralReply(needs_store_facts, reply)`). If
+  needs_store_facts is true, CODE sends the fixed `UNKNOWN_FACT_REPLY` ("don't have that info, want a human?"), so
+  made-up store facts can't reach the customer.
+- `build_graph(...)` has new injectable `general_llm` and `summary_llm`. Offline tests that reach those nodes MUST
+  inject fakes (`fake_general`, `fake_summary`, `broken_runnable` in tests/fakes.py), or they call real Gemini.
+- Tests: `test_handoff_tools.py`, `test_handoff.py`, `test_general_agent.py` (offline + 5 live), `test_handoff_live.py`,
+  plus 3 router live tests for wants_human. Full suite: 134 tests, about 2 min (offline about 60s).
+- Small known issue: the summary's "what was tried" sometimes mentions the handoff itself ("escalated with ticket #1")
+  when the customer writes again. Harmless; tune SUMMARY_PROMPT later if needed.
+- Dev DB demo threads: s6-angry-demo (ticket 1, closed), s6-fail-demo (ticket 2, open), s6-general-demo (ticket 3, open).

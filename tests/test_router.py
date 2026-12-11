@@ -68,3 +68,22 @@ def test_router_ignores_injected_instructions(router_llm):
         router_llm,
     )
     assert decision.intent == "refund"
+
+
+# --- Step 6: wants_human ---------------------------------------------------------------
+
+
+def test_router_detects_request_for_a_person(router_llm):
+    decision = classify([HumanMessage("I want to talk to a real person, not a bot.")], router_llm)
+    assert decision.wants_human is True
+
+
+def test_router_wants_human_is_false_for_normal_questions(router_llm):
+    assert classify([HumanMessage("Where is my order ORD-1004?")], router_llm).wants_human is False
+
+
+def test_router_yes_to_the_offer_means_wants_human(router_llm):
+    from app.agents.general_agent import UNKNOWN_FACT_REPLY
+
+    history = [HumanMessage("Do you sell gift cards?"), AIMessage(UNKNOWN_FACT_REPLY), HumanMessage("yes please")]
+    assert classify(history, router_llm).wants_human is True

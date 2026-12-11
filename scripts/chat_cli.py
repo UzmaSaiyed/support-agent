@@ -8,6 +8,10 @@
 The conversation is saved in Postgres after every step (checkpointer), so you can quit and
 come back with the same --thread. Type 'exit' or press Ctrl+C to quit.
 
+Handoff (Step 6): angry messages, asking for a person, complaints, technical problems or 2
+failed turns in a row open a ticket (scripts.handoffs_cli). The bot then steps back until
+staff close the ticket.
+
 Refunds (Step 5): when a refund request is submitted, the conversation PAUSES at the
 approval gate. Approve/reject it in another terminal with scripts.approvals_cli, then press
 Enter here to see the result.
@@ -51,7 +55,15 @@ def print_update(node: str, update: dict) -> None:
         if update.get("intent") is None:
             grey("[router] all models failed (see warnings above); replied 'please try again'")
             return
-        grey(f"[router] intent={update['intent']} sentiment={update['sentiment']}{email}")
+        human = " wants_human" if update.get("wants_human") else ""
+        grey(f"[router] intent={update['intent']} sentiment={update['sentiment']}{human}{email}")
+        return
+    if node == "assess_turn":
+        grey(f"[assess_turn] failed turns in a row: {update['failed_attempts']}")
+        return
+    if node == "handoff" and update.get("handoff_ticket_id"):
+        grey(f"[handoff] ticket #{update['handoff_ticket_id']} ({update['handoff_reason']}); "
+             "see: python -m scripts.handoffs_cli")
         return
     for msg in update.get("messages", []):
         if isinstance(msg, AIMessage):

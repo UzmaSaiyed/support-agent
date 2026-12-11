@@ -22,11 +22,20 @@ class SupportState(MessagesState):
     # this turn (the customer got a "please try again" reply).
     intent: Intent | None
     sentiment: Sentiment
+    # Step 6: the router's answer to "does the customer ask for a person?" (this message).
+    wants_human: bool
     # Remembered once the customer mentions it, so they don't have to repeat it.
     customer_email: str | None
-    # Used from Step 6 (handoff after 2 failures). Defined now so the state shape is stable.
+    # Step 6: failed turns IN A ROW (a successful turn resets it). 2 -> handoff.
     failed_attempts: int
-    # True once the conversation is handed to a human (placeholder now, real in Step 6).
+    # Step 6: why THIS turn failed in a way the messages don't show ("llm_unavailable",
+    # "tool_limit"), else None. The router resets it at the start of every turn.
+    turn_failure: str | None
+    # True while a human owns the conversation (open ticket). The bot steps back until
+    # staff close the ticket (scripts.handoffs_cli close), which sets it back to False.
     needs_human: bool
+    handoff_ticket_id: int | None
+    # Why the chat went to a human (kept for follow-up messages while the ticket is open).
+    handoff_reason: str | None
     # Step 5: the refund waiting at the approval gate (the request_refund result), or None.
     pending_refund: dict | None
