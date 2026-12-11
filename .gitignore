@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .env
+# Personal interview prep notes: never committed
+docs/INTERVIEW_QUESTIONS.md

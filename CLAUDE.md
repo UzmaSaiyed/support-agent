@@ -36,7 +36,9 @@ Redis, FastAPI, React (Vite), Langfuse, pytest.
    - Exact commands for me to run and see it working
    - Concept recap: 3-5 bullets
    - 2 interview questions about this step, with short answers
-9. Then update `docs/PROGRESS.md` (mark step done, note anything important for later steps).
+9. At the end of every step, append that step's interview questions (at least 5, with short
+   answers) to `docs/INTERVIEW_QUESTIONS.md`. This file is git-ignored.
+   Then update `docs/PROGRESS.md` (mark step done, note anything important for later steps).
 10. Git: ask me before committing. When I say yes, run `git add .` and
     `git commit -m "Step N: <short description>"`, then tell me to run `git push` myself.
     Never commit `.env` or `.venv/`. Do not add a Co-Authored-By line to commit messages.
