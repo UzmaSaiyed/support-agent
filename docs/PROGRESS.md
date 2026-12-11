@@ -6,7 +6,7 @@
 | 2. Tool functions | done (2026-12-11) | 4 tools in `app/tools/`, 31 tests incl. concurrency |
 | 3. LLM + order agent | done (2026-12-11) | Gemini via `init_chat_model`, hand-written tool loop, fallback model |
 | 4. Router + LangGraph + checkpointing | done (2026-12-11) | router → order/refund agents or handoff; Postgres checkpointer; crash test passes |
-| 5. Refund agent + approval gate | not started | |
+| 5. Refund agent + approval gate | done (2026-12-11) | `request_refund` (key in code), `interrupt()` gate, approvals CLI resumes chats |
 | 6. Human handoff | not started | |
 | 7. MCP server + allow-lists | not started | |
 | 8. FastAPI + Redis | not started | |
@@ -50,7 +50,8 @@
   `SELECT ... FOR UPDATE`, then status, the 30-day window, and the remaining amount. Pending and approved refunds count
   toward "already refunded"; rejected ones don't. `REFUND_WINDOW_DAYS` lives in `app/tools/refunds.py`.
 - Step 5 must build the idempotency key deterministically (thread_id + order_id), and the key must be 8-128 chars.
-- Tests: an autouse fixture in `tests/conftest.py` reseeds the DB before EVERY test (it wipes the dev DB). Finder
+- Tests: an autouse fixture in `tests/conftest.py` reseeds the DB before EVERY test (since the fix below, the
+  TEST db `shopdb_test`, never the dev db). Finder
   fixtures pick orders by query with a 1-day margin from the 30-day boundary. The race test widens the race window
   with a monkeypatched sleep. Without that sleep it passed even with the lock removed (verified), so keep the sleep.
 - `python -m scripts.demo_tools` reseeds the DB and prints one call of each tool.
@@ -66,6 +67,7 @@
 - `app/llm.py`: `get_chat_model(name)` (cached) and `get_model_with_tools(tools)`. Tools must be bound to EACH
   model before `.with_fallbacks()`, because a RunnableWithFallbacks has no `bind_tools`. If both models fail,
   LangChain re-raises the PRIMARY's error, which hides the fallback's error. Remember this when debugging.
+  (Fixed after Step 5: each model's failure is now logged, see "LLM outage fix" below.)
 - Gemini can return `AIMessage.content` as a list of blocks, so always read `msg.text` (a property in core 1.x),
   not `msg.content`.
 - `app/agents/lc_tools.py`: the LLM-facing arg schemas use plain `str` fields. The real validation stays inside
@@ -112,3 +114,68 @@
 - Tests: `tests/fakes.py` (ScriptedModel records its inputs, BrokenModel, `fake_router`), `tests/test_graph.py`
   (offline, including the Postgres restart test), `tests/test_router.py` (13 live tests, about 13 Gemini calls).
   The full suite makes about 17 LLM calls and takes about 90s; `pytest -q -m "not llm"` takes about 18s.
+
+### From Step 5
+- No new packages. `interrupt`, `Command` (langgraph.types) and `ToolRuntime` (langgraph.prebuilt) ship with
+  langgraph 1.3.2. `interrupt(value, response_schema=PydanticModel)` validates the resume value: a bad value raises
+  `ValidationError` and the thread stays paused (verified).
+- `Refund` got nullable columns `thread_id`, `decided_at` and `decision_note`. `seed_db` recreates the tables. A DB
+  created before Step 5 needs `python -m scripts.seed_db`.
+- New tools for humans only (never bound to an LLM): `decide_refund(refund_id, decision, note)` (row lock;
+  same decision twice gives ok + `already_decided`; the opposite decision gives `refund_already_decided`),
+  `get_refund(id)` and `list_pending_refunds()`. A rejected refund frees the amount again.
+- LLM tool `request_refund(order_id, amount, reason)` in `app/agents/lc_tools.py`. It gets the thread id from
+  `runtime: ToolRuntime`, which is hidden from the LLM schema. A fake "runtime" arg from the model is overwritten
+  (verified). Key = `refund:{thread_id}:{ORDER_ID}`, sha256 if over 128 chars. That allows ONE refund request per
+  order per conversation; a 2nd one with a different amount gives `refund_already_requested`.
+- Graph: `refund_tools --after_refund_tools--> refund_submitted -> approval_gate -> END`, else back to
+  `refund_agent`. Only the LAST tool batch is checked, and only `ok` + `pending_approval` goes to the gate.
+  `refund_submitted` is its own node because a node that calls `interrupt()` loses its return value and re-runs
+  from the top on resume. The approved/rejected text is a fixed template built from the DB status, not LLM text.
+- `pending_refund` state key holds the request_refund result while the thread is paused.
+- While paused, `graph.get_state(config).interrupts` holds an Interrupt whose value is `{"type": "refund_approval",
+  refund_id, ...}`. `stream_mode="updates"` yields an `__interrupt__` key that is NOT a node. Step 8 (API) must:
+  check for that pause before accepting a new customer message, and show the customer the waiting state.
+- `app/approvals.py::apply_decision(graph, refund_id, decision, note)` is shared by the CLI and tests. If the thread
+  isn't paused on that refund, it updates the DB directly and says the customer was NOT notified. Step 9 (admin
+  inbox) should reuse it.
+- `chat_cli` prints every new bot message of a turn. While paused it shows a `(waiting)` prompt (Enter = check
+  again). `approvals_cli`: no args = list; `approve ID`; `reject ID --note "..."`.
+- Tests: `tests/test_refund_flow.py` (offline, includes a 2-connection Postgres restart test) and
+  `tests/test_refund_live.py` (2 live tests, the prompt trick + happy path). Full suite: 92 tests, about 60s.
+- Live check 2026-12-11: gemini-3.5-flash-lite checks the order, calls request_refund, and explains refusals
+  well. It formats big amounts without commas (₹99999.00); polish the prompt later if needed.
+
+### LLM outage fix (after Step 5, 2026-12-11)
+- Bug: a "503 UNAVAILABLE" from Gemini reached chat_cli as the bot reply (thread r2, it failed in the router).
+  Causes:
+  1. `max_retries=1` gave NO retry. langchain-google-genai passes it on as `HttpRetryOptions(attempts=...)`, and
+     google-genai counts attempts INCLUDING the first call. Now `MAX_ATTEMPTS = 2` in `app/llm.py` (1 retry after
+     about 1s, only for 408/429/5xx). Other providers count RETRIES instead; check this when switching provider.
+  2. The fallback was wired correctly, but both flash-lite models were probably overloaded at the same time. When
+     both fail, LangChain raises only the primary's error. Now each model's failure is logged
+     (`with_listeners(on_error=...)` in `_with_fallback`), so you can see both.
+  3. Nothing caught the final error. Now the router and agent nodes catch it, log the traceback, and reply with
+     `LLM_UNAVAILABLE_REPLY`. Router failure sets `intent=None` and `route_by_intent` returns END. The turn ends
+     cleanly, so no crashed task is left in the checkpoint. (An old thread with a crashed task continues fine on
+     the next message; verified.)
+- `chat_cli` shows a polite message for any OTHER error (e.g. DB down) and the technical detail in grey.
+- Tests: `tests/test_llm_failures.py` uses the PRODUCTION model wiring (only `get_chat_model` is faked) with
+  `Overloaded503Model` (`tests/fakes.py`, raises the real `GoogleAPIError` 503). The older graph tests inject models,
+  which skips `app/llm.py`. A fake structured-output reply is a tool call named after the schema (`RouteDecision`).
+  I checked that the new tests FAIL with the old code.
+- Step 6: an LLM outage could count as a failed attempt (failed_attempts) toward handoff. Not done yet.
+
+### Separate test database (after Step 5, 2026-12-11)
+- Bug: pytest used the dev DB `shopdb` and the reseed fixture wiped it (the user's approved refund was lost, and
+  leftover test refunds showed up in approvals_cli).
+- Now `tests/conftest.py` sets `DATABASE_URL` to the test DB BEFORE importing `app` (app/config.py reads it once on
+  import; load_dotenv doesn't override an existing variable). Test DB = `TEST_DATABASE_URL`, or by default
+  DATABASE_URL + "_test" (`shopdb_test`). It is created automatically (psycopg autocommit, `CREATE DATABASE`).
+- Safety nets: pytest refuses to run if the db name doesn't end in `_test`, and checks `engine.url` again in the
+  import and in `reseed`. The LangGraph checkpoint tables in tests also go to the test DB.
+- Verified: dev DB snapshot (row counts, refunds, checkpoints) identical before and after the full test run.
+- Scripts (`seed_db`, `chat_cli`, `approvals_cli`) still use `shopdb`. `python -m scripts.seed_db` still wipes the
+  dev DB on purpose.
+- Live tests are sensitive to Gemini quota: back-to-back full runs got 429 RESOURCE_EXHAUSTED (primary) plus 503
+  (fallback). That is the API, not our code. Wait a few minutes or run `pytest -q -m "not llm"`.

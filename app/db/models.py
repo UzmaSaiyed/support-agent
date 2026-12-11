@@ -114,5 +114,11 @@ class Refund(Base):
     # or two requests race. This is the core of idempotency.
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Which conversation asked for it (Step 5). The approvals CLI uses it to resume that
+    # paused conversation. Nullable: refunds created outside a chat (scripts, tests) have none.
+    thread_id: Mapped[str | None] = mapped_column(String(128), index=True)
+    # Filled in when a human approves/rejects. The note is shown to the customer.
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str | None] = mapped_column(Text)
 
     order: Mapped[Order] = relationship(back_populates="refunds")

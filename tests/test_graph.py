@@ -53,12 +53,15 @@ def test_refund_question_goes_to_refund_agent():
     assert nodes == ["router", "refund_agent"]
 
 
-def test_refund_agent_cannot_create_refunds_yet():
-    # Step 4 refund agent is read-only: initiate_refund isn't among its tools.
+def test_refund_agent_gets_request_refund_but_not_raw_initiate_refund():
+    # Step 5: the agent can SUBMIT refunds through the wrapper, which adds the
+    # idempotency key in code. The raw tool (key chosen by the caller) is never bound.
     model = scripted(AIMessage(content="ok"))
     graph = build_graph(InMemorySaver(), fake_router([REFUND]), model)
     say(graph, new_config(), "refund please")
-    assert "initiate_refund" not in {t.name for t in model.bound_tools}
+    names = {t.name for t in model.bound_tools}
+    assert "request_refund" in names
+    assert "initiate_refund" not in names
 
 
 def test_other_intents_go_to_handoff():

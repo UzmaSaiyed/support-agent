@@ -18,8 +18,9 @@ class SupportState(MessagesState):
     # message is APPENDED to the list instead of replacing it. Other keys (below) have no
     # reducer, so a returned value simply overwrites the old one.
 
-    # Set by the router on every customer message.
-    intent: Intent
+    # Set by the router on every customer message. None = the router's models all failed
+    # this turn (the customer got a "please try again" reply).
+    intent: Intent | None
     sentiment: Sentiment
     # Remembered once the customer mentions it, so they don't have to repeat it.
     customer_email: str | None
@@ -27,3 +28,5 @@ class SupportState(MessagesState):
     failed_attempts: int
     # True once the conversation is handed to a human (placeholder now, real in Step 6).
     needs_human: bool
+    # Step 5: the refund waiting at the approval gate (the request_refund result), or None.
+    pending_refund: dict | None

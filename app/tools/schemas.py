@@ -6,7 +6,7 @@ If the input is bad, the tool returns a clear error the LLM can read and fix.
 """
 import re
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
@@ -63,3 +63,19 @@ class RefundInput(_ToolInput):
     amount: Money
     reason: Annotated[str, BeforeValidator(_clean_str), Field(min_length=3, max_length=500)]
     idempotency_key: Annotated[str, BeforeValidator(_clean_str), Field(min_length=8, max_length=128)]
+    # Set by our code (never the LLM) so a human decision can resume the right conversation.
+    # The constraint goes on `str` only: `Annotated[str | None, Field(max_length=...)]` would
+    # try len(None) and crash.
+    thread_id: Annotated[str, Field(max_length=128)] | None = None
+
+
+class RefundIdInput(_ToolInput):
+    refund_id: Annotated[int, Field(gt=0)]
+
+
+class RefundDecisionInput(_ToolInput):
+    """A human's decision on a pending refund (approvals CLI / approval gate)."""
+
+    refund_id: Annotated[int, Field(gt=0)]
+    decision: Literal["approved", "rejected"]
+    note: Annotated[str, BeforeValidator(_clean_str), Field(max_length=500)] | None = None

@@ -247,3 +247,66 @@ def test_refund_status_before_and_after(recent_delivered_order):
 def test_refund_status_unknown_order():
     result = get_refund_status("ORD-9999")
     assert result["ok"] is False and result["error"] == "order_not_found"
+
+
+# --- Step 5: thread_id + human decisions -------------------------------------------------
+
+from app.tools import decide_refund, get_refund, list_pending_refunds  # noqa: E402
+
+
+def _pending(order, amount="100.00", key="step5-key-1", thread_id="thread-abc"):
+    result = initiate_refund(order.id, amount, "damaged item", key, thread_id=thread_id)
+    assert result["ok"], result
+    return result["refund_id"]
+
+
+def test_initiate_refund_stores_thread_id(recent_delivered_order):
+    refund_id = _pending(recent_delivered_order)
+    assert get_refund(refund_id)["thread_id"] == "thread-abc"
+    pending = list_pending_refunds()["refunds"]
+    assert [r["refund_id"] for r in pending] == [refund_id]
+
+
+def test_decide_refund_approve(recent_delivered_order):
+    refund_id = _pending(recent_delivered_order)
+    result = decide_refund(refund_id, "approved")
+    assert result["ok"] and result["status"] == "approved" and result["already_decided"] is False
+    assert result["decided_at"] is not None
+    assert list_pending_refunds()["refunds"] == []
+
+
+def test_decide_refund_twice_same_way_is_idempotent(recent_delivered_order):
+    # The approval gate node can run again after a crash; a repeat must change nothing.
+    refund_id = _pending(recent_delivered_order)
+    first = decide_refund(refund_id, "rejected", "no photos")
+    second = decide_refund(refund_id, "rejected", "no photos")
+    assert second["ok"] and second["already_decided"] is True
+    assert second["decided_at"] == first["decided_at"]
+
+
+def test_decide_refund_cannot_flip_a_decision(recent_delivered_order):
+    refund_id = _pending(recent_delivered_order)
+    decide_refund(refund_id, "approved")
+    result = decide_refund(refund_id, "rejected")
+    assert result == {**result, "ok": False, "error": "refund_already_decided"}
+    assert get_refund(refund_id)["status"] == "approved"
+
+
+def test_decide_refund_unknown_id():
+    assert decide_refund(999999, "approved")["error"] == "refund_not_found"
+
+
+@pytest.mark.parametrize("decision", ["maybe", "APPROVE", "", "pending_approval"])
+def test_decide_refund_bad_decision(recent_delivered_order, decision):
+    refund_id = _pending(recent_delivered_order)
+    assert decide_refund(refund_id, decision)["error"] == "invalid_input"
+    assert get_refund(refund_id)["status"] == "pending_approval"
+
+
+def test_rejected_refund_frees_the_amount(recent_delivered_order):
+    # Pending refunds count toward the limit; after a rejection the amount is free again.
+    total = str(recent_delivered_order.total)
+    refund_id = _pending(recent_delivered_order, amount=total, key="step5-full-1")
+    assert initiate_refund(recent_delivered_order.id, total, "again", "step5-full-2")["ok"] is False
+    decide_refund(refund_id, "rejected")
+    assert initiate_refund(recent_delivered_order.id, total, "again", "step5-full-3")["ok"] is True

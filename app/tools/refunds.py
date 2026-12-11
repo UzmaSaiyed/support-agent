@@ -1,7 +1,7 @@
 """Refund tools. The refund POLICY lives here, in code, not in any prompt.
 
 initiate_refund only creates a refund request (status pending_approval).
-It never pays money out: a human approves it later (Step 5).
+It never pays money out: a human approves or rejects it later with decide_refund (Step 5).
 """
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.db.database import SessionLocal
 from app.db.models import Order, OrderStatus, Refund, RefundStatus
 from app.tools._common import ToolResult, fail, iso, money, ok, safe_tool
-from app.tools.schemas import OrderIdInput, RefundInput
+from app.tools.schemas import OrderIdInput, RefundDecisionInput, RefundIdInput, RefundInput
 
 REFUND_WINDOW_DAYS = 30
 # Rejected refunds don't use up the refundable amount; pending ones do, so the
@@ -29,6 +29,8 @@ def _refund_dict(refund: Refund) -> dict:
         "reason": refund.reason,
         "status": refund.status.value,
         "created_at": iso(refund.created_at),
+        "decided_at": iso(refund.decided_at),
+        "decision_note": refund.decision_note,
     }
 
 
@@ -59,7 +61,11 @@ def _replay(existing: Refund, args: RefundInput) -> ToolResult:
 
 @safe_tool
 def initiate_refund(
-    order_id: str, amount: Decimal | str, reason: str, idempotency_key: str
+    order_id: str,
+    amount: Decimal | str,
+    reason: str,
+    idempotency_key: str,
+    thread_id: str | None = None,
 ) -> ToolResult:
     """Create a refund request (pending human approval) if the order is eligible.
 
@@ -67,7 +73,11 @@ def initiate_refund(
     30 days, and 0 < amount <= order total - already refunded.
     """
     args = RefundInput(
-        order_id=order_id, amount=amount, reason=reason, idempotency_key=idempotency_key
+        order_id=order_id,
+        amount=amount,
+        reason=reason,
+        idempotency_key=idempotency_key,
+        thread_id=thread_id,
     )
 
     with SessionLocal() as session:
@@ -119,6 +129,7 @@ def initiate_refund(
             reason=args.reason,
             status=RefundStatus.pending_approval,
             idempotency_key=args.idempotency_key,
+            thread_id=args.thread_id,
         )
         session.add(refund)
         try:
@@ -157,3 +168,59 @@ def get_refund_status(order_id: str) -> ToolResult:
             remaining_refundable=money(order.total - refunded),
             refunds=[_refund_dict(r) for r in refunds],
         )
+
+
+@safe_tool
+def decide_refund(refund_id: int, decision: str, note: str | None = None) -> ToolResult:
+    """Record a HUMAN's decision on a pending refund. Never exposed to the LLM.
+
+    Safe to call twice with the same decision (the approval gate node can re-run after a
+    crash): the second call returns ok with already_decided=True and changes nothing.
+    """
+    args = RefundDecisionInput(refund_id=refund_id, decision=decision, note=note)
+
+    with SessionLocal() as session:
+        # Lock the row: two staff members clicking at the same moment can't both decide.
+        refund = session.scalars(
+            select(Refund).where(Refund.id == args.refund_id).with_for_update()
+        ).one_or_none()
+        if refund is None:
+            return fail("refund_not_found", f"No refund found with id {args.refund_id}.")
+
+        new_status = RefundStatus(args.decision)
+        if refund.status != RefundStatus.pending_approval:
+            if refund.status == new_status:
+                return ok(**_refund_dict(refund), already_decided=True)
+            return fail(
+                "refund_already_decided",
+                f"Refund {refund.id} was already {refund.status.value}; it can't be changed.",
+            )
+
+        refund.status = new_status
+        refund.decided_at = datetime.now(timezone.utc)
+        refund.decision_note = args.note
+        session.commit()
+        return ok(**_refund_dict(refund), already_decided=False)
+
+
+@safe_tool
+def get_refund(refund_id: int) -> ToolResult:
+    """One refund by id, with its thread_id (for the approvals CLI)."""
+    args = RefundIdInput(refund_id=refund_id)
+    with SessionLocal() as session:
+        refund = session.get(Refund, args.refund_id)
+        if refund is None:
+            return fail("refund_not_found", f"No refund found with id {args.refund_id}.")
+        return ok(**_refund_dict(refund), thread_id=refund.thread_id)
+
+
+@safe_tool
+def list_pending_refunds() -> ToolResult:
+    """All refunds waiting for a human, oldest first (for the approvals CLI)."""
+    with SessionLocal() as session:
+        refunds = session.scalars(
+            select(Refund)
+            .where(Refund.status == RefundStatus.pending_approval)
+            .order_by(Refund.created_at, Refund.id)
+        ).all()
+        return ok(refunds=[{**_refund_dict(r), "thread_id": r.thread_id} for r in refunds])

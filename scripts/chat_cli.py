@@ -7,6 +7,10 @@
 
 The conversation is saved in Postgres after every step (checkpointer), so you can quit and
 come back with the same --thread. Type 'exit' or press Ctrl+C to quit.
+
+Refunds (Step 5): when a refund request is submitted, the conversation PAUSES at the
+approval gate. Approve/reject it in another terminal with scripts.approvals_cli, then press
+Enter here to see the result.
 """
 import argparse
 import json
@@ -40,8 +44,13 @@ def grey(text: str) -> None:
 
 def print_update(node: str, update: dict) -> None:
     """Show what each node did (stream_mode="updates" gives {node_name: returned_dict})."""
+    if node == "__interrupt__":
+        return  # not a node: the graph paused (value is a tuple of Interrupts). Shown below.
     if node == "router":
         email = f" email={update['customer_email']}" if update.get("customer_email") else ""
+        if update.get("intent") is None:
+            grey("[router] all models failed (see warnings above); replied 'please try again'")
+            return
         grey(f"[router] intent={update['intent']} sentiment={update['sentiment']}{email}")
         return
     for msg in update.get("messages", []):
@@ -55,6 +64,27 @@ def print_update(node: str, update: dict) -> None:
             except (json.JSONDecodeError, AttributeError):
                 status = "error: bad tool call"  # ToolNode's own error text, not our JSON
             grey(f"[{node}] {msg.name} -> {status}")
+
+
+def pending_approval(graph, config: dict) -> dict | None:
+    """The approval request this conversation is paused on, or None if it isn't paused."""
+    for item in graph.get_state(config).interrupts:
+        if isinstance(item.value, dict) and item.value.get("type") == "refund_approval":
+            return item.value
+    return None
+
+
+def print_bot_messages(messages: list) -> None:
+    for m in messages:
+        if isinstance(m, AIMessage) and m.text:
+            print(f"Bot: {m.text}")
+    print()
+
+
+def show_waiting(request: dict) -> None:
+    grey(f"[approval_gate] paused: refund #{request['refund_id']} is waiting for a human.")
+    grey(f"  In another terminal: python -m scripts.approvals_cli approve {request['refund_id']}")
+    grey("  Press Enter to check again, or type 'exit'.")
 
 
 def show_resumed(graph, config: dict) -> None:
@@ -93,8 +123,27 @@ def main() -> None:
         print(f"Support bot ({settings.llm_provider} / {settings.llm_model}). Thread: {thread_id}")
         print(f"Continue later with: python -m scripts.chat_cli --thread {thread_id}\n")
         show_resumed(graph, config)
+        seen = len(graph.get_state(config).values.get("messages", []))
 
         while True:
+            if request := pending_approval(graph, config):
+                # Paused at the approval gate. A new customer message can't go in now: the
+                # graph is waiting for Command(resume=...) from a human, not for more input.
+                show_waiting(request)
+                try:
+                    text = input("(waiting) ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    break
+                if text in {"exit", "quit"}:
+                    break
+                if not pending_approval(graph, config):
+                    # A human resumed the graph from another process; show what it added.
+                    messages = graph.get_state(config).values["messages"]
+                    print_bot_messages(messages[seen:])
+                    seen = len(messages)
+                continue
+
             try:
                 text = input("You: ").strip()
             except (EOFError, KeyboardInterrupt):
@@ -115,12 +164,19 @@ def main() -> None:
                         if not args.quiet and node_update:
                             print_update(node, node_update)
             except Exception as exc:  # noqa: BLE001
-                # e.g. model overloaded / no internet. Keep the chat alive.
-                print(f"Bot: (error: {type(exc).__name__}: {str(exc)[:200]})\n")
+                # Model outages are handled inside the graph (polite reply). Getting here means
+                # something else broke, e.g. the database is down. The customer sees a polite
+                # message; the developer sees the technical detail in grey.
+                print("Bot: Sorry, something went wrong on our side. Please try again in a moment.")
+                grey(f"(error: {type(exc).__name__}: {str(exc)[:200]})")
+                print()
                 continue
 
-            reply = graph.get_state(config).values["messages"][-1]
-            print(f"Bot: {reply.text}\n")
+            # Print every new bot text of this turn (e.g. a refund turn ends with the
+            # agent's text AND the fixed "submitted" message).
+            messages = graph.get_state(config).values["messages"]
+            print_bot_messages(messages[seen:])
+            seen = len(messages)
 
 
 if __name__ == "__main__":

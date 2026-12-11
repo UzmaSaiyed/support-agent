@@ -33,6 +33,30 @@ class BrokenModel(ScriptedModel):
         raise RuntimeError("503 UNAVAILABLE: model overloaded")
 
 
+class Overloaded503Model(ScriptedModel):
+    """Fails exactly like Gemini under load: the REAL GoogleAPIError with code 503.
+
+    Same exception class and message the user saw in chat_cli, so the test proves our
+    fallback + friendly reply handle the real thing, not just any RuntimeError.
+    """
+
+    def _generate(self, messages, *args, **kwargs):
+        self.calls.append(list(messages))
+        from langchain_google_genai.chat_models import GoogleAPIError
+
+        raise GoogleAPIError(
+            code=503,
+            response_json={
+                "error": {
+                    "code": 503,
+                    "message": "This model is currently experiencing high demand.",
+                    "status": "UNAVAILABLE",
+                }
+            },
+            response=None,
+        )
+
+
 def scripted(*messages: AIMessage) -> ScriptedModel:
     return ScriptedModel(messages=iter(messages))
 

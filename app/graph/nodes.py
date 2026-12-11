@@ -1,13 +1,30 @@
 """Graph nodes. A node = a function (state) -> dict of state updates."""
+import json
+import logging
 from collections.abc import Callable, Sequence
+from decimal import Decimal
+from typing import Literal
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
-from langchain_core.runnables import Runnable
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import Runnable, RunnableConfig
+from langgraph.graph import END
+from langgraph.types import interrupt
+from pydantic import BaseModel, Field
+
+from app import tools
 
 # Same safety limit and reply as the Step 3 loop: max tool rounds per customer message.
 from app.agents.order_agent import FALLBACK_REPLY, MAX_TOOL_ROUNDS
 from app.graph.router import RouteDecision, classify, clean_email
 from app.graph.state import SupportState
+
+logger = logging.getLogger(__name__)
+
+# Shown when every model (primary + fallback, after retries) failed, e.g. "503 high demand".
+LLM_UNAVAILABLE_REPLY = (
+    "Sorry, I'm having trouble answering right now because our assistant is very busy. "
+    "Please try again in a minute."
+)
 
 HANDOFF_REPLY = (
     "Thanks for your patience. I'm passing your message to a member of our support team, "
@@ -45,7 +62,15 @@ def tool_rounds_this_turn(messages: Sequence[AnyMessage]) -> int:
 
 def make_router_node(router_llm: Runnable) -> Callable[[SupportState], dict]:
     def router(state: SupportState) -> dict:
-        decision: RouteDecision = classify(state["messages"], router_llm)
+        try:
+            decision: RouteDecision = classify(state["messages"], router_llm)
+        except Exception:  # noqa: BLE001
+            # All models failed. Catching here (not in the CLI) means: the customer gets a
+            # polite reply in EVERY frontend (CLI now, API in Step 8), the turn finishes
+            # cleanly, and the conversation isn't left with a crashed step in its checkpoint.
+            # The full traceback still goes to the log, so real bugs stay visible.
+            logger.exception("Router failed: no model could classify the message")
+            return {"intent": None, "messages": [AIMessage(content=LLM_UNAVAILABLE_REPLY)]}
         update = {"intent": decision.intent, "sentiment": decision.sentiment}
         # Only overwrite the stored email when a NEW valid one was given.
         if email := clean_email(decision.customer_email):
@@ -57,6 +82,8 @@ def make_router_node(router_llm: Runnable) -> Callable[[SupportState], dict]:
 
 def route_by_intent(state: SupportState) -> str:
     """Conditional edge: returns the NAME of the next node. Plain Python, no LLM."""
+    if state.get("intent") is None:
+        return END  # the router couldn't classify and already apologised
     return {"order": "order_agent", "refund": "refund_agent"}.get(state["intent"], "handoff")
 
 
@@ -73,7 +100,12 @@ def make_agent_node(system_prompt: str, llm_with_tools: Runnable) -> Callable[[S
             # without the customer repeating themselves.
             prompt += f"\nKnown customer email (given earlier in this chat): {email}"
 
-        ai_msg = llm_with_tools.invoke([SystemMessage(prompt), *agent_view(state["messages"])])
+        try:
+            ai_msg = llm_with_tools.invoke([SystemMessage(prompt), *agent_view(state["messages"])])
+        except Exception:  # noqa: BLE001  (same reasoning as in the router)
+            logger.exception("Agent failed: no model could answer")
+            # No tool calls in this message, so tools_condition ends the turn.
+            return {"messages": [AIMessage(content=LLM_UNAVAILABLE_REPLY)]}
         return {"messages": [ai_msg]}
 
     return agent
@@ -82,3 +114,117 @@ def make_agent_node(system_prompt: str, llm_with_tools: Runnable) -> Callable[[S
 def handoff_placeholder(state: SupportState) -> dict:
     """Step 4 placeholder. Step 6 replaces it: LLM summary + handoff ticket in the DB."""
     return {"needs_human": True, "messages": [AIMessage(content=HANDOFF_REPLY)]}
+
+
+# ---------------------------------------------------------------------------------------
+# Step 5: refund approval gate (human-in-the-loop)
+# ---------------------------------------------------------------------------------------
+
+
+class ApprovalDecision(BaseModel):
+    """What a human sends to resume a paused conversation: Command(resume={...}).
+
+    Passed to interrupt() as response_schema, so LangGraph validates the resume value:
+    {"decision": "maybe"} raises a ValidationError and the conversation stays paused.
+    """
+
+    decision: Literal["approved", "rejected"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+def _inr(amount: str) -> str:
+    return f"₹{Decimal(amount):,.2f}"  # "2499.00" -> "₹2,499.00"
+
+
+def _new_pending_refund(messages: Sequence[AnyMessage]) -> dict | None:
+    """The request_refund result from the tool batch that just ran, if it created a pending refund.
+
+    Only the trailing ToolMessages are checked (the batch that just ran), so an older
+    result can never send the conversation to the gate again.
+    """
+    for msg in reversed(messages):
+        if not isinstance(msg, ToolMessage):
+            break
+        if msg.name != "request_refund":
+            continue
+        try:
+            result = json.loads(msg.content)
+        except (json.JSONDecodeError, TypeError):
+            continue  # ToolNode's own error text (bad arguments), not our JSON
+        if result.get("ok") and result.get("status") == "pending_approval":
+            return result
+    return None
+
+
+def after_refund_tools(state: SupportState) -> str:
+    """Conditional edge after refund_tools. CODE decides if a human is needed, not the LLM.
+
+    Refused requests (policy) have ok=False, so they never reach a human.
+    """
+    return "refund_submitted" if _new_pending_refund(state["messages"]) else "refund_agent"
+
+
+def refund_submitted(state: SupportState) -> dict:
+    """Tell the customer the request is pending, and remember it for the gate.
+
+    This is its own node ON PURPOSE. The gate node calls interrupt(), and a node that
+    interrupts has its return value thrown away and runs again from the top on resume.
+    A message returned here is saved by the checkpointer BEFORE the pause.
+    """
+    refund = _new_pending_refund(state["messages"])
+    text = (
+        f"I've submitted refund request #{refund['refund_id']} for {_inr(refund['amount'])} "
+        f"on order {refund['order_id']}. A member of our team will review it, and I'll let you "
+        "know the decision right here."
+    )
+    return {"pending_refund": refund, "messages": [AIMessage(content=text)]}
+
+
+def decision_message(refund: dict) -> str:
+    """Fixed text from the DB's final status. The LLM never writes this: it could say
+    "approved" for a rejected refund."""
+    what = f"refund of {_inr(refund['amount'])} for order {refund['order_id']}"
+    if refund["status"] == "approved":
+        return (
+            f"Good news: your {what} has been approved. The money will go back to your "
+            "original payment method."
+        )
+    text = f"I'm sorry, your {what} was not approved."
+    if refund.get("decision_note"):
+        text += f" Note from our team: {refund['decision_note']}"
+    return text + " If you have any questions, just reply here and we'll help."
+
+
+def approval_gate(state: SupportState, config: RunnableConfig) -> dict:
+    """Pause until a human approves or rejects the pending refund.
+
+    First run: interrupt() saves the state and stops the graph; the caller sees the value.
+    Resume (Command(resume={...})): THIS FUNCTION RUNS AGAIN FROM THE TOP, and this time
+    interrupt() returns the human's decision. So everything before interrupt() must be
+    safe to repeat (here it only reads state), and decide_refund is idempotent.
+    """
+    refund = state["pending_refund"]
+    decision: ApprovalDecision = interrupt(
+        {
+            "type": "refund_approval",
+            "refund_id": refund["refund_id"],
+            "order_id": refund["order_id"],
+            "amount": refund["amount"],
+            "reason": refund["reason"],
+            "thread_id": config["configurable"]["thread_id"],
+        },
+        response_schema=ApprovalDecision,
+    )
+
+    result = tools.decide_refund(refund["refund_id"], decision.decision, decision.note)
+    if not result["ok"] and result["error"] != "refund_already_decided":
+        # e.g. database down. Raising keeps the conversation paused, so the decision can be
+        # sent again later; telling the customer something we didn't save would be worse.
+        raise RuntimeError(f"Could not save refund decision: {result['message']}")
+
+    # Read the final status back from the DB: if someone else already decided differently,
+    # the customer is told what is really stored, not what this human clicked.
+    final = tools.get_refund(refund["refund_id"])
+    if not final["ok"]:
+        raise RuntimeError(f"Could not read refund {refund['refund_id']}: {final['message']}")
+    return {"pending_refund": None, "messages": [AIMessage(content=decision_message(final))]}
