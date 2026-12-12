@@ -12,12 +12,16 @@ from app.tools.refunds import (
     get_refund_status,
     initiate_refund,
     list_pending_refunds,
+    refund_idempotency_key,
+    request_refund,
 )
 
 __all__ = [
     "get_order_status",
     "list_customer_orders",
     "initiate_refund",
+    "request_refund",
+    "refund_idempotency_key",
     "get_refund_status",
     "decide_refund",
     "get_refund",

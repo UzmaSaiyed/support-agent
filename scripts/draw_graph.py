@@ -1,5 +1,7 @@
 """Write the graph as a Mermaid diagram to docs/graph.md. Run: python -m scripts.draw_graph
 
+Needs the MCP tool server running (python -m app.mcp_server): the graph loads its tools from it.
+
 GitHub renders ```mermaid blocks as a picture automatically.
 """
 from pathlib import Path

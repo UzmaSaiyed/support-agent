@@ -5,6 +5,8 @@
     python -m scripts.chat_cli --quiet           # hide router decisions and tool calls
     python -m scripts.chat_cli --show-tools      # print what the model sees about the tools, then exit
 
+Needs the MCP tool server (Step 7) running in another terminal: python -m app.mcp_server
+
 The conversation is saved in Postgres after every step (checkpointer), so you can quit and
 come back with the same --thread. Type 'exit' or press Ctrl+C to quit.
 
@@ -25,7 +27,7 @@ import uuid
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from app.agents.lc_tools import ORDER_AGENT_TOOLS, REFUND_AGENT_TOOLS
+from app import mcp_client
 from app.config import settings
 from app.graph.builder import build_graph, postgres_checkpointer
 
@@ -35,10 +37,10 @@ GREY, RESET = "\033[90m", "\033[0m"
 def show_tools() -> None:
     # This is (almost exactly) the JSON that bind_tools sends to the model with every request.
     # The model decides which tool to call ONLY from these names, descriptions and schemas.
-    seen = set()
-    for tool in [*ORDER_AGENT_TOOLS, *REFUND_AGENT_TOOLS]:
-        if tool.name not in seen:
-            seen.add(tool.name)
+    # Step 7: loaded from the MCP server, per agent (allow-list). thread_id is hidden.
+    for agent, names in mcp_client.AGENT_TOOL_ALLOWLIST.items():
+        print(f"=== {agent}: {', '.join(names) or '(no tools)'} ===")
+        for tool in mcp_client.tools_for(agent):
             print(json.dumps(convert_to_openai_tool(tool), indent=2))
 
 
@@ -192,4 +194,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except mcp_client.MCPServerUnavailable as exc:
+        sys.exit(f"Error: {exc}")

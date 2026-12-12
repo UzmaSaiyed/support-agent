@@ -26,6 +26,9 @@ class Settings:
     llm_fallback_model: str | None
     # Empty = don't send temperature (Gemini 3.x ignores it). Set 0 for other providers.
     llm_temperature: float | None
+    # Step 7: where the MCP tool server listens. The server binds to this host/port and the
+    # agents connect to it. Keep it on 127.0.0.1: the server has no login of its own.
+    mcp_server_url: str
 
 
 def _optional(name: str) -> str | None:
@@ -52,6 +55,7 @@ settings = Settings(
     llm_model=os.getenv("LLM_MODEL", "gemini-3.5-flash-lite"),
     llm_fallback_model=os.getenv("LLM_FALLBACK_MODEL", "gemini-3.1-flash-lite") or None,
     llm_temperature=float(t) if (t := _optional("LLM_TEMPERATURE")) else None,
+    mcp_server_url=os.getenv("MCP_SERVER_URL", "http://127.0.0.1:8765/mcp"),
 )
 
 # API keys are NOT stored in Settings on purpose. Each provider package reads its own

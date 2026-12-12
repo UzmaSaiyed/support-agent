@@ -9,7 +9,12 @@ before the first `import app...`. load_dotenv() never overrides a variable that 
 set, so .env's DATABASE_URL can't switch it back.
 """
 import os
+import socket
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -49,6 +54,18 @@ if not make_url(TEST_DATABASE_URL).database.endswith("_test"):
 _create_database_if_missing(TEST_DATABASE_URL)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# Step 7: tests use their OWN MCP tool server on a free port (started below), so they never
+# talk to a dev server that is connected to the dev database. Set BEFORE importing app.
+MCP_PORT = _free_port()
+os.environ["MCP_SERVER_URL"] = f"http://127.0.0.1:{MCP_PORT}/mcp"
+
 # Only NOW import the app: its engine (and the LangGraph checkpointer) use the test database.
 from app.db.database import SessionLocal, engine  # noqa: E402
 from app.db.models import Order, OrderStatus  # noqa: E402
@@ -57,6 +74,41 @@ from scripts import seed_db  # noqa: E402
 # Second safety net: check what the engine REALLY points at (catches an import that
 # happened before this file, e.g. from a plugin).
 assert engine.url.database.endswith("_test"), f"tests are connected to {engine.url.database}!"
+
+
+def start_mcp_server(port: int) -> subprocess.Popen:
+    """Start `python -m app.mcp_server` on this port and wait until it accepts connections.
+
+    The child inherits os.environ, so it uses the TEST database (DATABASE_URL set above).
+    """
+    env = {**os.environ, "MCP_SERVER_URL": f"http://127.0.0.1:{port}/mcp"}
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "app.mcp_server"],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError("MCP test server exited during startup (run python -m app.mcp_server to see why)")
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            return proc
+        except OSError:
+            time.sleep(0.2)
+    proc.kill()
+    raise RuntimeError("MCP test server did not start within 30 s")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def mcp_server():
+    """One MCP tool server for the whole test run (the graph loads its tools from it)."""
+    proc = start_mcp_server(MCP_PORT)
+    yield proc
+    proc.terminate()
+    proc.wait(timeout=10)
 
 
 @pytest.fixture(autouse=True)

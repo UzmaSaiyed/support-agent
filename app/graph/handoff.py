@@ -24,7 +24,15 @@ MAX_FAILED_ATTEMPTS = 2
 
 # Tool errors that mean "the bot could not resolve this" -> the turn counts as FAILED.
 FAILURE_ERRORS = frozenset(
-    {"order_not_found", "customer_not_found", "invalid_input", "database_error", "unknown_tool"}
+    {
+        "order_not_found",
+        "customer_not_found",
+        "invalid_input",
+        "database_error",
+        "unknown_tool",
+        "bad_tool_call",  # the MCP server rejected the arguments (Step 7)
+        "tool_server_unavailable",  # the MCP server is down (Step 7)
+    }
 )
 # Tool errors that are NOT failures: the system worked and correctly said "no" (refund policy).
 # Counting them would send every refused customer to a human. If a refused customer gets

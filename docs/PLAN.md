@@ -152,6 +152,25 @@ Done when:
 - Fill resume bullets with real numbers from Step 11.
 - ⭐ GitHub Actions: run `pytest` on every push (tests that need an LLM key are skipped).
 
-## Bonus (only after Step 12)
+## Step 13: Deploy to AWS (student version: EC2 + IAM + S3 only)
+Build:
+- Dockerfile for the backend (FastAPI app) and a production `docker-compose.prod.yml`
+  (app + Postgres + Redis on one machine).
+- One EC2 instance runs everything with `docker compose`. Postgres and Redis ports are NOT
+  open to the internet: the security group allows only SSH (my IP only) and HTTP/HTTPS.
+- IAM: a dedicated IAM user (no root keys) for my own work, and an IAM role on the EC2
+  instance with only the S3 permissions it needs (least privilege).
+- S3: hosts the built React frontend (static website), and stores Postgres backups
+  (`pg_dump` -> S3) uploaded from EC2 using the instance role (no AWS keys on the server).
+- Secrets: `.env` on the EC2 instance only (`chmod 600`), never in git or in the image.
+- An AWS Budget alert before creating anything; stop the instance after demos.
+- `docs/DEPLOY.md`: step-by-step deploy and teardown commands.
+Done when:
+- The chat works from a public URL (frontend on S3, API on EC2).
+- Postgres/Redis can't be reached from the internet (checked from my laptop).
+- No secret or AWS key is in git, the Docker image, or the frontend bundle.
+- A backup is in S3 and can be restored into a fresh database.
+
+## Bonus (only after Step 13)
 - Tech agent with `search_kb` over markdown FAQ files using a vector index (Chroma).
 - Run the whole app with one `docker compose up`.

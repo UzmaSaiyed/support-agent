@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from app import tools
 from app.graph.builder import build_graph, postgres_checkpointer
 from app.handoffs import close_and_release
+from app.mcp_client import MCPServerUnavailable
 
 
 def _age(created_at: str) -> str:
@@ -89,4 +90,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except MCPServerUnavailable as exc:  # the graph loads its tools from the MCP server
+        sys.exit(f"Error: {exc}")

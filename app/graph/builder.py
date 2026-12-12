@@ -29,7 +29,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.agents import general_agent, order_agent, refund_agent
 from app.agents.general_agent import GeneralReply
-from app.agents.lc_tools import ORDER_AGENT_TOOLS, REFUND_AGENT_TOOLS
+from app import mcp_client
 from app.config import settings
 from app.graph.handoff import TicketSummary, after_assess, assess_turn, make_handoff_node
 from app.graph.nodes import (
@@ -58,6 +58,9 @@ def build_graph(
     general_llm must return a GeneralReply, summary_llm a TicketSummary (structured output).
     """
     router_llm = router_llm or get_structured_model(RouteDecision)
+    # Step 7: tools come from the MCP server, filtered by the per-agent allow-list.
+    order_tools = mcp_client.tools_for("order_agent")
+    refund_tools = mcp_client.tools_for("refund_agent")
     general_llm = general_llm or get_structured_model(GeneralReply)
     summary_llm = summary_llm or get_structured_model(TicketSummary)
 
@@ -67,12 +70,14 @@ def build_graph(
     g = StateGraph(SupportState)
 
     g.add_node("router", make_router_node(router_llm))
-    g.add_node("order_agent", make_agent_node(order_agent.SYSTEM_PROMPT, llm_for(ORDER_AGENT_TOOLS)))
+    g.add_node("order_agent", make_agent_node(order_agent.SYSTEM_PROMPT, llm_for(order_tools)))
     # ToolNode runs every tool call in the last AIMessage and adds one ToolMessage per call.
     # It also turns unknown tools / bad arguments into error messages for the model.
-    g.add_node("order_tools", ToolNode(ORDER_AGENT_TOOLS))
-    g.add_node("refund_agent", make_agent_node(refund_agent.SYSTEM_PROMPT, llm_for(REFUND_AGENT_TOOLS)))
-    g.add_node("refund_tools", ToolNode(REFUND_AGENT_TOOLS))
+    # The ToolNode gets the SAME allow-listed tools as the model: even if a model invents a
+    # call to a tool it wasn't given (e.g. request_refund), there is nothing here to run.
+    g.add_node("order_tools", ToolNode(order_tools))
+    g.add_node("refund_agent", make_agent_node(refund_agent.SYSTEM_PROMPT, llm_for(refund_tools)))
+    g.add_node("refund_tools", ToolNode(refund_tools))
     g.add_node("refund_submitted", refund_submitted)
     g.add_node("approval_gate", approval_gate)
     g.add_node("general_agent", make_general_node(general_agent.SYSTEM_PROMPT, general_llm))

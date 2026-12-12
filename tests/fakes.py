@@ -14,11 +14,13 @@ class ScriptedModel(GenericFakeChatModel):
     GenericFakeChatModel has no bind_tools, so we add one that records the tools.
     """
 
-    bound_tools: list = []
+    bound_tools: list = []  # tools of the LAST bind_tools call
+    bind_history: list = []  # tools of EVERY bind_tools call, in order (order agent first)
     calls: list = []  # the message list received by each call (Pydantic copies defaults per instance)
 
     def bind_tools(self, tools, **kwargs):
         self.bound_tools = list(tools)
+        self.bind_history.append(list(tools))
         return self
 
     def _generate(self, messages, *args, **kwargs):

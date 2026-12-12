@@ -3,6 +3,7 @@
 initiate_refund only creates a refund request (status pending_approval).
 It never pays money out: a human approves or rejects it later with decide_refund (Step 5).
 """
+import hashlib
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -224,3 +225,44 @@ def list_pending_refunds() -> ToolResult:
             .order_by(Refund.created_at, Refund.id)
         ).all()
         return ok(refunds=[{**_refund_dict(r), "thread_id": r.thread_id} for r in refunds])
+
+
+def refund_idempotency_key(thread_id: str, order_id: str) -> str:
+    """Same conversation + same order -> same key, every time.
+
+    So if the model (or a network retry) asks for the refund twice, the second call hits
+    the UNIQUE key in the DB and returns the first refund instead of creating another.
+    """
+    key = f"refund:{thread_id}:{order_id.strip().upper()}"
+    # The DB column is 128 chars. A very long thread id gets hashed, which is still
+    # deterministic (same input -> same hash), so idempotency is kept.
+    return key if len(key) <= 128 else "refund:" + hashlib.sha256(key.encode()).hexdigest()
+
+
+def request_refund(order_id: str, amount: Decimal | str, reason: str, thread_id: str) -> ToolResult:
+    """Refund request for a CHAT: the idempotency key is built here, in code, from the thread.
+
+    This is what agents use (through the MCP server since Step 7). The caller never picks
+    the key, so a model can't create a second refund by inventing a new key. thread_id is
+    filled in by our client code, never by the LLM (see app/mcp_client.py).
+    """
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        return fail("invalid_input", "thread_id: a conversation id is required")
+    if not isinstance(order_id, str):
+        return fail("invalid_input", "order_id: must be text like ORD-1234")
+    result = initiate_refund(
+        order_id=order_id,
+        amount=amount,
+        reason=reason,
+        idempotency_key=refund_idempotency_key(thread_id, order_id),
+        thread_id=thread_id,
+    )
+    if result.get("error") == "idempotency_key_conflict":
+        # Our key allows one refund request per order per conversation. Say that in words
+        # the model can pass on, instead of an internal "key conflict".
+        return fail(
+            "refund_already_requested",
+            f"A refund for {order_id} was already requested in this conversation. "
+            "Use get_refund_status to see it.",
+        )
+    return result

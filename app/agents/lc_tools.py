@@ -1,5 +1,9 @@
 """Step 2 tools wrapped as LangChain tools, so a chat model can call them.
 
+Since Step 7 the GRAPH gets its tools from the MCP server instead (app/mcp_server.py +
+app/mcp_client.py). These local wrappers stay for the Step 3 hand-written loop
+(app/agents/order_agent.py) and its tests.
+
 A LangChain tool = function + name + description + argument schema. The model never
 sees our Python code. It only sees the name, the description, and a JSON schema of
 the arguments (run `python -m scripts.chat_cli --show-tools` to see exactly that).
@@ -12,8 +16,6 @@ Why separate "LLM-facing" argument models instead of reusing app/tools/schemas.p
   {"ok": False, "error": "invalid_input"}. If LangChain validated strictly here, bad
   input would raise an exception instead of a friendly result the model can read.
 """
-import hashlib
-
 from langchain_core.tools import StructuredTool
 from langgraph.prebuilt import ToolRuntime
 from pydantic import BaseModel, Field
@@ -72,16 +74,8 @@ class RefundRequestArgs(BaseModel):
     reason: str = Field(description="The customer's reason for the refund, in a few words.")
 
 
-def refund_idempotency_key(thread_id: str, order_id: str) -> str:
-    """Same conversation + same order -> same key, every time.
-
-    So if the model (or a network retry) calls request_refund twice, the second call hits
-    the UNIQUE key in the DB and returns the first refund instead of creating another.
-    """
-    key = f"refund:{thread_id}:{order_id.strip().upper()}"
-    # The DB column is 128 chars. A very long thread id gets hashed, which is still
-    # deterministic (same input -> same hash), so idempotency is kept.
-    return key if len(key) <= 128 else "refund:" + hashlib.sha256(key.encode()).hexdigest()
+# Kept as a name here so older imports keep working; the logic lives in app/tools/refunds.py.
+refund_idempotency_key = tools.refund_idempotency_key
 
 
 def request_refund(order_id: str, amount: str, reason: str, runtime: ToolRuntime) -> dict:
@@ -89,23 +83,7 @@ def request_refund(order_id: str, amount: str, reason: str, runtime: ToolRuntime
     # of the schema the model sees. Even if the model sends a "runtime" argument, ToolNode
     # replaces it with the real one (checked by hand on langgraph 1.3.2).
     thread_id = runtime.config["configurable"]["thread_id"]
-    result = tools.initiate_refund(
-        order_id=order_id,
-        amount=amount,
-        reason=reason,
-        idempotency_key=refund_idempotency_key(thread_id, order_id),
-        thread_id=thread_id,
-    )
-    if result.get("error") == "idempotency_key_conflict":
-        # Our key allows one refund request per order per conversation. Say that in words
-        # the model can pass on, instead of an internal "key conflict".
-        return {
-            "ok": False,
-            "error": "refund_already_requested",
-            "message": f"A refund for {order_id} was already requested in this conversation. "
-            "Use get_refund_status to see it.",
-        }
-    return result
+    return tools.request_refund(order_id=order_id, amount=amount, reason=reason, thread_id=thread_id)
 
 
 request_refund_tool = StructuredTool.from_function(

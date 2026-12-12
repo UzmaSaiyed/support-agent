@@ -8,12 +8,13 @@
 | 4. Router + LangGraph + checkpointing | done (2026-12-11) | router → order/refund agents or handoff; Postgres checkpointer; crash test passes |
 | 5. Refund agent + approval gate | done (2026-12-11) | `request_refund` (key in code), `interrupt()` gate, approvals CLI resumes chats |
 | 6. Human handoff | done (2026-12-11) | `handoff_tickets` table, rules in code, LLM summary + code fallback, general agent, handoffs CLI |
-| 7. MCP server + allow-lists | not started | |
+| 7. MCP server + allow-lists | done (2026-12-11) | FastMCP server over streamable HTTP, agents load tools via langchain-mcp-adapters, allow-list dict, thread_id injected by code |
 | 8. FastAPI + Redis | not started | |
 | 9. React frontend | not started | |
 | 10. Tracing + cost | not started | |
 | 11. Evaluation | not started | |
 | 12. Polish | not started | |
+| 13. Deploy to AWS (EC2 + IAM + S3) | not started | Added to PLAN.md after Step 6 (student version only) |
 
 ## Notes for later steps
 (Claude adds important decisions here: LLM provider, versions, gotchas.)
@@ -215,3 +216,33 @@
 - Small known issue: the summary's "what was tried" sometimes mentions the handoff itself ("escalated with ticket #1")
   when the customer writes again. Harmless; tune SUMMARY_PROMPT later if needed.
 - Dev DB demo threads: s6-angry-demo (ticket 1, closed), s6-fail-demo (ticket 2, open), s6-general-demo (ticket 3, open).
+
+### From Step 7
+- Pinned mcp 1.30.0 and langchain-mcp-adapters 0.3.2. mcp 2.x exists, but adapters 0.3.2 needs `mcp<2`.
+  Check the adapters' release notes before upgrading.
+- New .env variable `MCP_SERVER_URL` (default `http://127.0.0.1:8765/mcp`). The server binds to its host/port, so
+  keep it 127.0.0.1: the server has no auth. Step 13: never open this port in the EC2 security group.
+- Server `app/mcp_server.py` (FastMCP, `stateless_http=True`, `json_response=True`). Run: `python -m app.mcp_server`.
+  It exposes get_order_status, list_customer_orders, get_refund_status, request_refund. It does NOT expose
+  initiate_refund (caller-chosen key) or staff tools (decide_refund, tickets); those stay direct Python calls.
+  Tools are `async def` + `anyio.to_thread.run_sync`, because FastMCP runs plain `def` tools ON the event loop.
+- `request_refund(order_id, amount, reason, thread_id)` and `refund_idempotency_key` moved to
+  `app/tools/refunds.py` (re-exported from `app.tools`). The key is built in code from the thread_id.
+- Client `app/mcp_client.py`: `AGENT_TOOL_ALLOWLIST` (THE allow-list), `tools_for(agent)`, `load_server_tools()`
+  (cached per URL). `INJECTED_ARGS={"thread_id"}` are removed from the model's schema and filled from
+  `config["configurable"]["thread_id"]`. Unknown args from the model are dropped.
+- Adapter tools are ASYNC-ONLY and return content blocks. Our wrapper (`_wrap`) gives a sync `func`
+  (asyncio.run per call, inside ToolNode's worker thread) plus an async `coroutine`, and returns the server's
+  `structured_content` (our dict). Server-side argument errors -> `bad_tool_call`; server down mid-chat ->
+  `tool_server_unavailable`. Both are in handoff FAILURE_ERRORS.
+- Every tool call opens a short MCP session (initialize + call), only a few ms locally. If Step 8 runs the graph async,
+  the `coroutine` path is used (no asyncio.run).
+- `build_graph()` now NEEDS the MCP server (it loads tools at build time). So chat_cli, approvals_cli, handoffs_cli and
+  draw_graph need `python -m app.mcp_server` running in another terminal; otherwise they print a clear error.
+  Step 8 should start the server alongside the API (and Step 13's docker compose needs it as a service).
+- Tests: conftest picks a free port, sets MCP_SERVER_URL BEFORE importing app, and a session fixture starts
+  `python -m app.mcp_server` as a subprocess on the test DB. So ALL graph tests go over real MCP.
+  `start_mcp_server(port)` is reusable (test_mcp uses it for the server-down test). `ScriptedModel.bind_history`
+  records every bind (the order agent is bound first).
+- `app/agents/lc_tools.py` stays only for the Step 3 hand-written loop and its tests; the graph no longer uses it.
+- Full suite: 144 tests, about 3 min (offline about 40s).
