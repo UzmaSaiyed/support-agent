@@ -112,7 +112,7 @@ def build_graph(
     return g.compile(checkpointer=checkpointer)
 
 
-def _psycopg_url(sqlalchemy_url: str) -> str:
+def psycopg_url(sqlalchemy_url: str) -> str:
     # SQLAlchemy wants "postgresql+psycopg://", psycopg itself wants "postgresql://".
     return sqlalchemy_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
@@ -124,6 +124,6 @@ def postgres_checkpointer() -> Iterator[PostgresSaver]:
     setup() creates/migrates its tables; safe to call every time. Those tables are not in
     our SQLAlchemy models, so `seed_db` (drop_all/create_all) leaves them alone.
     """
-    with PostgresSaver.from_conn_string(_psycopg_url(settings.database_url)) as saver:
+    with PostgresSaver.from_conn_string(psycopg_url(settings.database_url)) as saver:
         saver.setup()
         yield saver

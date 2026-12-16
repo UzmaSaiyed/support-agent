@@ -9,7 +9,7 @@
 | 5. Refund agent + approval gate | done (2026-12-11) | `request_refund` (key in code), `interrupt()` gate, approvals CLI resumes chats |
 | 6. Human handoff | done (2026-12-11) | `handoff_tickets` table, rules in code, LLM summary + code fallback, general agent, handoffs CLI |
 | 7. MCP server + allow-lists | done (2026-12-11) | FastMCP server over streamable HTTP, agents load tools via langchain-mcp-adapters, allow-list dict, thread_id injected by code |
-| 8. FastAPI + Redis | not started | |
+| 8. FastAPI + Redis | done (2026-12-16) | `app/api/`: /chat, /chat/{sid}, /approvals, /handoffs; Redis sessions (sliding 30 min TTL), rate limit, per-session lock, X-Admin-Key |
 | 9. React frontend | not started | |
 | 10. Tracing + cost | not started | |
 | 11. Evaluation | not started | |
@@ -246,3 +246,31 @@
   records every bind (the order agent is bound first).
 - `app/agents/lc_tools.py` stays only for the Step 3 hand-written loop and its tests; the graph no longer uses it.
 - Full suite: 144 tests, about 3 min (offline about 40s).
+
+### From Step 8
+- Pinned fastapi 0.168.1 (works with starlette 1.10.0 from mcp), uvicorn 0.56.0, redis 8.2.1, psycopg-pool 3.3.4.
+- New .env variables: `SESSION_TTL_SECONDS` (1800), `RATE_LIMIT_PER_MINUTE` (20), `ADMIN_API_KEY` (empty = staff
+  endpoints return 503: fail closed). A random ADMIN_API_KEY was added to the dev `.env`.
+- Run: `python -m app.mcp_server` (terminal 1), `uvicorn app.api.main:app --reload --port 8000` (terminal 2). Swagger:
+  http://localhost:8000/docs (click "Authorize" and paste the admin key for the staff endpoints).
+- `app/api/main.py::create_app(build_graph_fn=None, sessions=None)`; lifespan opens a psycopg `ConnectionPool`
+  (autocommit, prepare_threshold=0, dict_row) -> `PostgresSaver(pool)` -> build_graph. The setup runs in
+  `anyio.to_thread` because build_graph uses asyncio.run (fails inside the running loop).
+- Endpoints are sync `def` (thread pool). The MCP wrapper's asyncio.run works there.
+- Redis keys: `session:{sid}` hash {thread_id, customer_email} (sliding TTL, refreshed by POST /chat and GET
+  /chat/{sid}); `rate:{sid}:{minute}`; `lock:{sid}` (redis-py Lock, 120 s). thread_id = `web-<uuid>`, made by the
+  server (HSETNX). Session expired -> new thread; the old one stays in Postgres.
+- POST /chat order: rate limit (429) -> session -> lock (409) -> paused? fixed WAITING_REPLY, graph not run -> invoke ->
+  new bot texts + status (ok / waiting_approval / with_human). Graph exception -> 503 polite; RedisError -> 503.
+- Staff: errors from tools map `*_not_found` -> 404, `invalid_input` -> 422, decided refund -> 409. Response keys are
+  the tools' own (`refund_id`, `ticket_id`).
+- `app/conversation.py`: `pending_approval`, `status_of`, `bot_texts`, `transcript`, `config_for`, shared by chat_cli and
+  the API. `builder._psycopg_url` renamed to `psycopg_url`.
+- Step 9: poll `GET /chat/{sid}` while status is waiting_approval/with_human; keep session_id in localStorage; CORS not
+  added yet. Rate limit is per session only (a new session_id is free); add a per-IP limit before Step 13.
+- Known gap: a session can expire while a refund waits (30 min). The decision is still saved and the thread resumed,
+  but that browser can't see it. Polling refreshes the TTL, so an open chat window keeps the session alive.
+- Tests: `tests/test_api.py` (29, offline, real lifespan + Postgres pool + MCP + Redis DB 15). conftest sets REDIS_URL to
+  db 15 (refuses db 0) and ADMIN_API_KEY=test-admin-key before importing app. Full suite: 173 tests, about 4 min.
+- Live check 2026-12-16 (dev DB): order question, refund #2 -> approved via API -> shown in history, angry -> ticket #4
+  -> closed -> bot answered again. All OK.

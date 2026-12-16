@@ -29,6 +29,8 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from app import mcp_client
 from app.config import settings
+# Step 8: shared with the API, so the terminal and web chat behave the same.
+from app.conversation import bot_texts, pending_approval
 from app.graph.builder import build_graph, postgres_checkpointer
 
 GREY, RESET = "\033[90m", "\033[0m"
@@ -80,18 +82,9 @@ def print_update(node: str, update: dict) -> None:
             grey(f"[{node}] {msg.name} -> {status}")
 
 
-def pending_approval(graph, config: dict) -> dict | None:
-    """The approval request this conversation is paused on, or None if it isn't paused."""
-    for item in graph.get_state(config).interrupts:
-        if isinstance(item.value, dict) and item.value.get("type") == "refund_approval":
-            return item.value
-    return None
-
-
 def print_bot_messages(messages: list) -> None:
-    for m in messages:
-        if isinstance(m, AIMessage) and m.text:
-            print(f"Bot: {m.text}")
+    for text in bot_texts(messages):
+        print(f"Bot: {text}")
     print()
 
 

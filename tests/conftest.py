@@ -66,6 +66,26 @@ def _free_port() -> int:
 MCP_PORT = _free_port()
 os.environ["MCP_SERVER_URL"] = f"http://127.0.0.1:{MCP_PORT}/mcp"
 
+
+def _test_redis_url() -> str:
+    """TEST_REDIS_URL if set, else REDIS_URL with database 15 (dev uses 0).
+
+    Redis has 16 numbered databases (0-15) in one server. The API tests FLUSH theirs before
+    every test, so they must never point at the dev database (same idea as shopdb_test).
+    """
+    if url := os.getenv("TEST_REDIS_URL"):
+        return url
+    base = os.getenv("REDIS_URL", "redis://localhost:6379/0").rsplit("/", 1)[0]
+    return f"{base}/15"
+
+
+TEST_REDIS_URL = _test_redis_url()
+if TEST_REDIS_URL.rstrip("/").endswith("/0") or "/" not in TEST_REDIS_URL.split("://", 1)[1]:
+    raise RuntimeError(f"Refusing to run tests on Redis database 0 (dev): {TEST_REDIS_URL}")
+os.environ["REDIS_URL"] = TEST_REDIS_URL
+# Staff endpoints are tested with this key (never a real one: tests don't read .env's value).
+os.environ["ADMIN_API_KEY"] = "test-admin-key"
+
 # Only NOW import the app: its engine (and the LangGraph checkpointer) use the test database.
 from app.db.database import SessionLocal, engine  # noqa: E402
 from app.db.models import Order, OrderStatus  # noqa: E402
