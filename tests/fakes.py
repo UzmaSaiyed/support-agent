@@ -67,6 +67,19 @@ def tool_call(name: str, args: dict, call_id: str = "call_1") -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
 
 
+def with_usage(message: AIMessage, input_tokens: int, output_tokens: int, model: str | None) -> AIMessage:
+    """Give a scripted reply the token counts + model name a real Gemini reply carries
+    (same fields: usage_metadata and response_metadata["model_name"]), for cost tests."""
+    message.usage_metadata = {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+    }
+    if model:
+        message.response_metadata = {**message.response_metadata, "model_name": model}
+    return message
+
+
 def fake_router(decisions: Iterable[RouteDecision]) -> RunnableLambda:
     """Stands in for the router LLM: returns the given decisions one per call."""
     it = iter(decisions)

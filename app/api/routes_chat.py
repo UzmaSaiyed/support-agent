@@ -17,6 +17,7 @@ from app.api.deps import get_graph, get_sessions
 from app.api.schemas import SESSION_ID_PATTERN, ChatHistory, ChatRequest, ChatResponse
 from app.api.sessions import SessionStore
 from app.conversation import bot_texts, config_for, pending_approval, status_of, transcript
+from app.observability import observe_turn
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
@@ -54,8 +55,11 @@ def chat(
 
         seen = len(graph.get_state(config).values.get("messages", []))
         try:
-            # Same as chat_cli: send ONLY the new message; the checkpointer loads the rest.
-            state = graph.invoke({"messages": [HumanMessage(body.message)]}, config)
+            # Step 10: observe_turn traces this run in Langfuse and saves its tokens/cost.
+            # turn.config = our config + the callbacks that do that.
+            with observe_turn(graph, thread_id, channel="web", trace_input=body.message) as turn:
+                # Same as chat_cli: send ONLY the new message; the checkpointer loads the rest.
+                state = graph.invoke({"messages": [HumanMessage(body.message)]}, turn.config)
         except Exception:
             # LLM outages are handled INSIDE the graph (polite reply). Getting here means
             # something else broke (DB down, bug). Log the detail; never show it to customers.

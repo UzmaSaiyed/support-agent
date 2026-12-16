@@ -32,6 +32,7 @@ from app.config import settings
 # Step 8: shared with the API, so the terminal and web chat behave the same.
 from app.conversation import bot_texts, pending_approval
 from app.graph.builder import build_graph, postgres_checkpointer
+from app.observability import flush_tracing, observe_turn
 
 GREY, RESET = "\033[90m", "\033[0m"
 
@@ -162,14 +163,21 @@ def main() -> None:
                 break
 
             try:
-                # We send ONLY the new message. The checkpointer loads the earlier ones,
-                # and the add_messages reducer appends this one to them.
-                for update in graph.stream(
-                    {"messages": [HumanMessage(text)]}, config, stream_mode="updates"
-                ):
-                    for node, node_update in update.items():
-                        if not args.quiet and node_update:
-                            print_update(node, node_update)
+                # Step 10: trace this turn in Langfuse + save its tokens/cost (turn.config).
+                with observe_turn(graph, thread_id, channel="cli", trace_input=text) as turn:
+                    # We send ONLY the new message. The checkpointer loads the earlier ones,
+                    # and the add_messages reducer appends this one to them.
+                    for update in graph.stream(
+                        {"messages": [HumanMessage(text)]}, turn.config, stream_mode="updates"
+                    ):
+                        for node, node_update in update.items():
+                            if not args.quiet and node_update:
+                                print_update(node, node_update)
+                if not args.quiet:
+                    u = turn.usage
+                    trace = f", trace {turn.trace_id}" if turn.trace_id else ""
+                    grey(f"[cost] {u.llm_calls} LLM calls, {u.input_tokens}+{u.output_tokens} tokens, "
+                         f"${u.cost_usd:.6f}{trace}")
             except Exception as exc:  # noqa: BLE001
                 # Model outages are handled inside the graph (polite reply). Getting here means
                 # something else broke, e.g. the database is down. The customer sees a polite
@@ -191,3 +199,6 @@ if __name__ == "__main__":
         main()
     except mcp_client.MCPServerUnavailable as exc:
         sys.exit(f"Error: {exc}")
+    finally:
+        # Traces go out in background batches; send the last turn's before the process ends.
+        flush_tracing()

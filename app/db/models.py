@@ -167,3 +167,34 @@ class HandoffTicket(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     close_note: Mapped[str | None] = mapped_column(Text)
+
+
+class ConversationMetrics(Base):
+    """Tokens and cost of ONE conversation (Step 10), added to after every graph run.
+
+    One row per thread_id (not one per turn): "average cost per conversation" is then just
+    AVG(cost_usd). Counters are only ever INCREASED, with an atomic upsert in
+    app/observability.py, so two requests for the same chat can't lose each other's numbers.
+    """
+
+    __tablename__ = "conversation_metrics"
+
+    thread_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    # Where the conversation started: web / cli / staff (refund decision resumed a chat).
+    channel: Mapped[str] = mapped_column(String(16))
+    turns: Mapped[int] = mapped_column(default=0)  # customer messages
+    llm_calls: Mapped[int] = mapped_column(default=0)  # successful LLM calls (router, agents, summary)
+    failed_llm_calls: Mapped[int] = mapped_column(default=0)  # e.g. 503s that went to the fallback
+    # Calls to a model missing from app/pricing.py: their tokens are counted, their cost isn't.
+    unpriced_calls: Mapped[int] = mapped_column(default=0)
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    # 8 decimals = EXACT: price (2 decimals) x whole tokens / 1,000,000 has at most 8 decimals.
+    # With 6 decimals each turn would be rounded on save and the sum would drift (seen live:
+    # 0.0007753 + 0.0011494 was stored as 0.001924 instead of 0.0019247).
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(16, 8), default=Decimal("0"))
+    last_intent: Mapped[str | None] = mapped_column(String(32))
+    # Langfuse trace of the latest run: paste it in the Langfuse search to open it.
+    last_trace_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

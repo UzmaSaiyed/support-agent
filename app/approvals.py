@@ -10,6 +10,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
 from app import tools
+from app.observability import observe_turn
 
 
 @dataclass
@@ -46,7 +47,11 @@ def apply_decision(
     if thread_id and _paused_on_refund(graph, config, refund_id):
         # Resume the paused graph. interrupt() inside approval_gate now returns this dict
         # (validated against ApprovalDecision), and the node finishes the job.
-        graph.invoke(Command(resume={"decision": decision, "note": note}), config)
+        # Step 10: traced like a customer turn (tag "staff"), but it isn't one, so it doesn't
+        # add to the conversation's turn count. The gate replies with a template (no LLM cost).
+        with observe_turn(graph, thread_id, channel="staff", count_turn=False,
+                          trace_input={"refund_id": refund_id, "decision": decision}) as turn:
+            graph.invoke(Command(resume={"decision": decision, "note": note}), turn.config)
         last = graph.get_state(config).values["messages"][-1]
         final = tools.get_refund(refund_id)
         return DecisionOutcome(

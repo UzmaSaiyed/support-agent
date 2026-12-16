@@ -39,6 +39,9 @@ Redis, FastAPI, React (Vite), Langfuse, pytest.
 9. At the end of every step, append that step's interview questions (at least 5, with short
    answers) to `docs/INTERVIEW_QUESTIONS.md`. This file is git-ignored.
    Then update `docs/PROGRESS.md` (mark step done, note anything important for later steps).
+   If the step added anything not in `docs/PLAN.md` (feature, node, table, endpoint, env var,
+   safety rule, design decision), add a short bullet to that step's "Added while building:" list
+   in PLAN.md (after its "Done when" block). Fixes between steps go under the step they followed.
 10. Git: ask me before committing. When I say yes, run `git add .` and
     `git commit -m "Step N: <short description>"`, then tell me to run `git push` myself.
     Never commit `.env` or `.venv/`. Do not add a Co-Authored-By line to commit messages.

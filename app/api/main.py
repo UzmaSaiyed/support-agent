@@ -22,6 +22,7 @@ from app.api import routes_admin, routes_chat
 from app.api.sessions import SessionStore
 from app.config import settings
 from app.graph.builder import psycopg_url, build_graph
+from app.observability import flush_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +73,14 @@ def create_app(build_graph_fn: GraphFactory | None = None, sessions: SessionStor
             )
             yield
         finally:
+            # Step 10: traces are sent in background batches; send the last ones before exit.
+            flush_tracing()
             pool.close()
 
     app = FastAPI(
         title="Support bot API",
         description="Customer chat + staff endpoints (refund approvals, handoff tickets).",
-        version="0.9.0",
+        version="0.10.0",
         lifespan=lifespan,
     )
     # CORS: the React app (http://localhost:5173) is a DIFFERENT origin than the API (:8000),

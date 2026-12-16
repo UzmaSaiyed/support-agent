@@ -16,6 +16,7 @@ from app import tools
 from app.approvals import apply_decision
 from app.graph.builder import build_graph, postgres_checkpointer
 from app.mcp_client import MCPServerUnavailable
+from app.observability import flush_tracing
 
 
 def _age(created_at: str) -> str:
@@ -77,3 +78,5 @@ if __name__ == "__main__":
         sys.exit(main())
     except MCPServerUnavailable as exc:  # the graph loads its tools from the MCP server
         sys.exit(f"Error: {exc}")
+    finally:
+        flush_tracing()  # Step 10: send the resumed run's trace before exiting

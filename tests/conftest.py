@@ -85,6 +85,12 @@ if TEST_REDIS_URL.rstrip("/").endswith("/0") or "/" not in TEST_REDIS_URL.split(
 os.environ["REDIS_URL"] = TEST_REDIS_URL
 # Staff endpoints are tested with this key (never a real one: tests don't read .env's value).
 os.environ["ADMIN_API_KEY"] = "test-admin-key"
+# Step 10: tests NEVER send traces to Langfuse (fake conversations would pollute the real
+# project and need the network). Empty keys + the off switch, set before .env is loaded:
+# load_dotenv() doesn't override a variable that already exists, even an empty one.
+os.environ["LANGFUSE_PUBLIC_KEY"] = ""
+os.environ["LANGFUSE_SECRET_KEY"] = ""
+os.environ["LANGFUSE_TRACING_ENABLED"] = "false"
 
 # Only NOW import the app: its engine (and the LangGraph checkpointer) use the test database.
 from app.db.database import SessionLocal, engine  # noqa: E402

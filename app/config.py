@@ -39,6 +39,18 @@ class Settings:
     # Step 9: web pages (origins) allowed to call the API from a browser. Never "*": staff
     # endpoints take a key header, and only our own frontend should be able to send it.
     cors_origins: list[str]
+    # Step 10: send traces to Langfuse? True only when both keys are set AND
+    # LANGFUSE_TRACING_ENABLED isn't "false". No keys = the bot works, just without traces.
+    langfuse_enabled: bool
+    # Langfuse server. The SDK docs call it LANGFUSE_BASE_URL; older docs say LANGFUSE_HOST.
+    langfuse_base_url: str
+
+
+def _flag(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if not value:
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _csv(name: str, default: str) -> list[str]:
@@ -76,8 +88,11 @@ settings = Settings(
     admin_api_key=_optional("ADMIN_API_KEY"),
     # 5173 = Vite's dev server port.
     cors_origins=_csv("CORS_ORIGINS", "http://localhost:5173"),
+    langfuse_enabled=bool(os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"))
+    and _flag("LANGFUSE_TRACING_ENABLED", True),
+    langfuse_base_url=os.getenv("LANGFUSE_BASE_URL") or os.getenv("LANGFUSE_HOST") or "https://cloud.langfuse.com",
 )
 
 # API keys are NOT stored in Settings on purpose. Each provider package reads its own
-# key from the environment (GOOGLE_API_KEY, ANTHROPIC_API_KEY, ...), and load_dotenv()
+# key from the environment (GOOGLE_API_KEY, ANTHROPIC_API_KEY, LANGFUSE_SECRET_KEY, ...), and load_dotenv()
 # above has already put .env into the environment. Fewer copies of a secret = fewer leaks.

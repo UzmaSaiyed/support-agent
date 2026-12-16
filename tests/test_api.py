@@ -84,6 +84,20 @@ def start_refund(make_client, order):
 # --- chat basics ----------------------------------------------------------------------------
 
 
+def test_chat_records_cost_metrics_for_the_conversation(make_client, r, shipped_order):
+    # Step 10: every web turn adds to the conversation's row in conversation_metrics.
+    from app.db.database import SessionLocal
+    from app.db.models import ConversationMetrics
+    from tests.fakes import with_usage
+
+    client = make_client([ORDER], with_usage(AIMessage("It shipped."), 800, 40, "gemini-3.5-flash-lite"))
+    body = client.post("/chat", json={"message": f"Where is {shipped_order.id}?"}).json()
+    with SessionLocal() as session:
+        row = session.get(ConversationMetrics, thread_of(r, body["session_id"]))
+    assert (row.channel, row.turns, row.llm_calls, row.last_intent) == ("web", 1, 1, "order")
+    assert row.cost_usd > 0
+
+
 def test_chat_answers_and_continues_the_same_conversation(make_client, r, shipped_order):
     client = make_client(
         [ORDER, ORDER],
@@ -176,6 +190,11 @@ def test_each_message_resets_the_ttl(make_client, r):
 def test_rate_limit_returns_429(make_client):
     client = make_client([OTHER] * 3, limit=3)
     sid = "rate-limit-session"
+    # The limiter counts per CLOCK minute. If the 4 requests crossed a minute boundary, the
+    # counter would reset and the 4th would pass (this flaked once in Step 10). So don't start
+    # in the last 10 s of a minute.
+    if (wait := 60 - time.time() % 60) < 10:
+        time.sleep(wait + 0.1)
     codes = [client.post("/chat", json={"session_id": sid, "message": "hi"}).status_code for _ in range(4)]
     assert codes == [200, 200, 200, 429]  # 4th refused WITHOUT calling the router (only 3 decisions)
 

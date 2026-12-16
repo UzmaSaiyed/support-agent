@@ -11,7 +11,7 @@
 | 7. MCP server + allow-lists | done (2026-12-11) | FastMCP server over streamable HTTP, agents load tools via langchain-mcp-adapters, allow-list dict, thread_id injected by code |
 | 8. FastAPI + Redis | done (2026-12-16) | `app/api/`: /chat, /chat/{sid}, /approvals, /handoffs; Redis sessions (sliding 30 min TTL), rate limit, per-session lock, X-Admin-Key |
 | 9. React frontend | done (2026-12-16) | `frontend/` Vite 8 + React 19 (plain JS): chat widget with polling, admin inbox at `#/admin`; CORS_ORIGINS in FastAPI |
-| 10. Tracing + cost | not started | |
+| 10. Tracing + cost | done (2026-12-16) | `app/observability.py` (Langfuse + UsageTracker), `conversation_metrics`, `scripts/cost_report.py` |
 | 11. Evaluation | not started | |
 | 12. Polish | not started | |
 | 13. Deploy to AWS (EC2 + IAM + S3) | not started | Added to PLAN.md after Step 6 (student version only) |
@@ -304,3 +304,47 @@
   waiting_approval -> approved via /approvals -> GET /chat showed the approval and status ok. The visual click-through
   in the browser is for the user to do (no browser tool was available in that session).
 - Seed dates shift daily: the store page's example order (ORD-1023) may stop being refundable after ~3 weeks.
+
+### From Step 10
+- Pinned langfuse 5.3.0 (adds opentelemetry-sdk/exporter 1.46.1, protobuf 7.37.0; nothing existing changed, pip check OK).
+  v5 API: `from langfuse.langchain import CallbackHandler`, `from langfuse import Langfuse, propagate_attributes`.
+  v5 has NO `update_trace`/`update_current_trace`: trace attributes (session_id, tags, trace_name) are written onto
+  spans while they are open, via `propagate_attributes(...)`.
+- New .env vars: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` (SDK also reads the newer
+  `LANGFUSE_BASE_URL`, which wins), `LANGFUSE_TRACING_ENABLED`. `settings.langfuse_enabled` = both keys set and not
+  disabled. Keys stay out of Settings (SDK reads env).
+- `app/observability.py::observe_turn(graph, thread_id, channel=, count_turn=True, trace_input=)` wraps EVERY graph run
+  (API /chat = "web", chat_cli = "cli", apply_decision resume = "staff" + count_turn=False). Use `turn.config` for
+  invoke/stream. It opens our root span "support-turn" (session_id = thread_id, tags [channel]), adds
+  `intent:<x>` at the end (router decides it mid-run), and upserts `conversation_metrics`. Everything is try/except:
+  verified live with INVALID keys (401 on export) -> chat unaffected, cost saved.
+- `UsageTracker` (callback): `on_llm_end` reads `message.usage_metadata` + `response_metadata["model_name"]` (verified on
+  gemini-3.5-flash-lite, also through with_structured_output). langchain-google-genai's output_tokens already include
+  thinking tokens. `on_llm_error` counts failed calls (a live 503 -> failed=1, fallback answered).
+- Prices in `app/pricing.py` (USD/1M, paid Standard tier, checked 2026-12-16): 3.5-flash-lite 0.30/2.50, 3.1-flash-lite
+  0.25/1.50. Unknown model -> cost None (unpriced_calls), never 0. New model = add a row.
+- `conversation_metrics`: one row per thread_id, counters only increase (atomic `ON CONFLICT DO UPDATE x = x + new`).
+  `cost_usd` is Numeric(16, 8) = exact (6 decimals rounded per turn; seen live). `channel` = where the conversation
+  started. A run with count_turn=False and no LLM call writes no row. Dev DB got the table via `create_all` (no wipe).
+- Scripts flush traces on exit (`flush_tracing()` in chat_cli and approvals_cli); the API flushes on shutdown.
+  `trace_url(trace_id)` makes 1 API call (CLI/debug only, not in the request path).
+- `python -m scripts.cost_report [--channel web] [--top N]`: totals, AVG cost per conversation/turn, per 1,000
+  conversations, top N, warning for unpriced calls. Logic in `build_report(session)` (Step 11 can reuse it).
+- Tests: conftest blanks the Langfuse keys + `LANGFUSE_TRACING_ENABLED=false` before importing app (tests never send
+  traces). `tests/fakes.py::with_usage(msg, in, out, model)`. New: `test_metrics.py` (12), `test_cost_report.py` (3),
+  1 API test. Fixed a Step 8 flake: `test_rate_limit_returns_429` failed when its 4 requests crossed a clock minute (fixed
+  window); it now waits if started in the last 10 s of a minute. Full suite: 192 tests, about 3.5 min.
+- Live check 2026-12-16 (dev DB, thread s10-live-a84a32): order question + refund #3 (then approved via approvals_cli):
+  6 LLM calls + 1 failed (503), 4649+236 tokens, $0.001924 (~$1.92 per 1,000 conversations). Staff resume did not add
+  a turn. That run used invalid Langfuse keys (401 on export): chat unaffected, cost saved.
+- Trace check 2026-12-16 with valid keys (thread s10-live-6a482f, 2 turns): each turn = one trace "support-turn",
+  session s10-live-6a482f, tags ['cli', 'intent:order'] / ['cli', 'intent:refund'], input = customer text, output =
+  intent/calls/tokens/cost. Observations include router, order_agent/refund_agent, *_tools, assess_turn,
+  refund_submitted, approval_gate, MCP tools (get_order_status, get_refund_status, request_refund) and 3 Gemini
+  GENERATIONs per turn. Cost stored exactly (0.0008803 + 0.0012164 = 0.00209670). Refund #4 (ORD-1025) left pending.
+- Reading traces back by API (Step 11 may need it): Langfuse Cloud REMOVED `GET /api/public/traces/{id}` on
+  2026-11-16 (returns 410), and SDK v5's `api.trace` only deletes. Use
+  `get_client().api.observations.get_many(trace_id=..., fields="core,basic,trace_context,io,model,usage")`; the root
+  observation (`isRootObservation`) carries traceName, sessionId and tags.
+- Step 11: read cost per case from `conversation_metrics` by thread_id (or `build_report`). Run evals with
+  `LANGFUSE_TRACING_ENABLED=false` or tag them, so 50 eval traces don't mix with real ones.
