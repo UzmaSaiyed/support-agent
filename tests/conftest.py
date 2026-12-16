@@ -9,56 +9,30 @@ before the first `import app...`. load_dotenv() never overrides a variable that 
 set, so .env's DATABASE_URL can't switch it back.
 """
 import os
-import socket
-import subprocess
-import sys
-import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-import psycopg
 import pytest
-from dotenv import load_dotenv
-from psycopg import sql
 from sqlalchemy import make_url, select
+
+# Shared with the eval runner (Step 11). scripts.dev_env never imports `app`, so importing it
+# here doesn't load app/config.py before DATABASE_URL is switched below.
+from scripts.dev_env import create_database_if_missing, free_port, sibling_database_url
+from scripts.dev_env import start_mcp_server  # noqa: F401  (re-exported: tests/test_mcp.py uses it)
+
+_free_port = free_port  # old name, used by tests/test_mcp.py
 
 
 def _test_database_url() -> str:
     """TEST_DATABASE_URL if set, else DATABASE_URL with "_test" added to the db name."""
-    load_dotenv()
-    if url := os.getenv("TEST_DATABASE_URL"):
-        return url
-    dev = make_url(os.environ["DATABASE_URL"])
-    return dev.set(database=f"{dev.database}_test").render_as_string(hide_password=False)
-
-
-def _create_database_if_missing(url: str) -> None:
-    """CREATE DATABASE shopdb_test once, so `pytest` works without manual setup.
-
-    CREATE DATABASE can't run inside a transaction, so we use a plain psycopg connection
-    in autocommit mode, to the server's built-in "postgres" database.
-    """
-    u = make_url(url)
-    admin = u.set(drivername="postgresql", database="postgres").render_as_string(hide_password=False)
-    with psycopg.connect(admin, autocommit=True) as conn:
-        exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (u.database,)).fetchone()
-        if not exists:
-            # sql.Identifier quotes the name safely (no string formatting into SQL).
-            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(u.database)))
+    return sibling_database_url("TEST_DATABASE_URL", "_test")
 
 
 TEST_DATABASE_URL = _test_database_url()
 if not make_url(TEST_DATABASE_URL).database.endswith("_test"):
     # Safety net: a typo in TEST_DATABASE_URL must never wipe the dev database.
     raise RuntimeError(f"Refusing to run tests: database name must end in _test ({make_url(TEST_DATABASE_URL).database})")
-_create_database_if_missing(TEST_DATABASE_URL)
+create_database_if_missing(TEST_DATABASE_URL)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 # Step 7: tests use their OWN MCP tool server on a free port (started below), so they never
@@ -100,32 +74,6 @@ from scripts import seed_db  # noqa: E402
 # Second safety net: check what the engine REALLY points at (catches an import that
 # happened before this file, e.g. from a plugin).
 assert engine.url.database.endswith("_test"), f"tests are connected to {engine.url.database}!"
-
-
-def start_mcp_server(port: int) -> subprocess.Popen:
-    """Start `python -m app.mcp_server` on this port and wait until it accepts connections.
-
-    The child inherits os.environ, so it uses the TEST database (DATABASE_URL set above).
-    """
-    env = {**os.environ, "MCP_SERVER_URL": f"http://127.0.0.1:{port}/mcp"}
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "app.mcp_server"],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError("MCP test server exited during startup (run python -m app.mcp_server to see why)")
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
-            return proc
-        except OSError:
-            time.sleep(0.2)
-    proc.kill()
-    raise RuntimeError("MCP test server did not start within 30 s")
 
 
 @pytest.fixture(scope="session", autouse=True)

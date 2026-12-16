@@ -9,6 +9,7 @@ from functools import lru_cache
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
+from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
@@ -24,6 +25,23 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 2
 
 
+def make_rate_limiter(requests_per_minute: float | None) -> InMemoryRateLimiter | None:
+    """Client-side pacing (Step 11): at most N requests per minute for ONE model.
+
+    InMemoryRateLimiter is a token bucket: a "permit" is added every 60/N seconds, and each
+    request waits until it can take one. max_bucket_size=1 means no bursts: requests are
+    spread evenly, which is what per-minute API quotas want. "In memory" = per process; two
+    processes (API + eval run) each get their own bucket.
+    """
+    if not requests_per_minute:
+        return None
+    return InMemoryRateLimiter(
+        requests_per_second=requests_per_minute / 60,
+        check_every_n_seconds=0.1,
+        max_bucket_size=1,
+    )
+
+
 @lru_cache(maxsize=4)
 def get_chat_model(model_name: str | None = None) -> BaseChatModel:
     """One chat model. Cached, so each model's client is created once per process."""
@@ -32,6 +50,10 @@ def get_chat_model(model_name: str | None = None) -> BaseChatModel:
         # 0 = least random: a support bot should pick tool arguments carefully, not creatively.
         # Optional because some models (Gemini 3.x) ignore it and print a warning.
         kwargs["temperature"] = settings.llm_temperature
+    if limiter := make_rate_limiter(settings.llm_requests_per_minute):
+        # One limiter PER MODEL (this function is cached per model name): free-tier quotas are
+        # counted per model, so the fallback model has its own budget.
+        kwargs["rate_limiter"] = limiter
 
     # init_chat_model picks the right class (ChatGoogleGenerativeAI, ChatAnthropic, ...)
     # from the provider name.

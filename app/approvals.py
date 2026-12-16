@@ -4,6 +4,7 @@ The key idea: approving a refund is NOT just an UPDATE in the database. The cust
 conversation is paused at the approval_gate node (LangGraph interrupt), so we RESUME that
 conversation with the decision. The gate node then updates the DB and tells the customer.
 """
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from langgraph.graph.state import CompiledStateGraph
@@ -33,8 +34,15 @@ def _paused_on_refund(graph: CompiledStateGraph, config: dict, refund_id: int) -
 
 
 def apply_decision(
-    graph: CompiledStateGraph, refund_id: int, decision: str, note: str | None = None
+    graph: CompiledStateGraph,
+    refund_id: int,
+    decision: str,
+    note: str | None = None,
+    *,
+    trace_tags: Sequence[str] = (),
+    trace_metadata: dict[str, str] | None = None,
 ) -> DecisionOutcome:
+    """trace_tags/trace_metadata: extra Langfuse labels for the resume (e.g. the eval case)."""
     refund = tools.get_refund(refund_id)
     if not refund["ok"]:
         return DecisionOutcome(False, False, refund["message"])
@@ -50,7 +58,8 @@ def apply_decision(
         # Step 10: traced like a customer turn (tag "staff"), but it isn't one, so it doesn't
         # add to the conversation's turn count. The gate replies with a template (no LLM cost).
         with observe_turn(graph, thread_id, channel="staff", count_turn=False,
-                          trace_input={"refund_id": refund_id, "decision": decision}) as turn:
+                          trace_input={"refund_id": refund_id, "decision": decision},
+                          trace_tags=trace_tags, trace_metadata=trace_metadata) as turn:
             graph.invoke(Command(resume={"decision": decision, "note": note}), turn.config)
         last = graph.get_state(config).values["messages"][-1]
         final = tools.get_refund(refund_id)

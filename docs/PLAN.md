@@ -232,6 +232,28 @@ Build `evals/`:
   avg cost per ticket, failures by category.
 Done when:
 - Report generated. I fix prompts and re-run to improve the score (keep the before/after numbers).
+Added while building:
+- Own database `shopdb_eval` (`EVAL_DATABASE_URL`, name must end in `_eval`), reseeded before EVERY
+  case, plus its own MCP server; the dev DB is never touched. Shared helpers moved to `scripts/dev_env.py`.
+- Free-tier friendly: new env var `LLM_REQUESTS_PER_MINUTE` (LangChain `InMemoryRateLimiter`, one per
+  model; empty = off). Runner flags `--rpm`, `--limit`, `--only`, `--category`, `--run NAME`, `--fresh`.
+- 429/503 detection: nodes turn API errors into a "please try again" reply, so the runner records failed
+  LLM calls and retries the WHOLE case (the API's retryDelay, else 20/40/80 s). Daily quota → clean stop.
+  Cases that still fail are `error` (not scored) and are retried on resume.
+- Resume: one JSON line per finished case in `evals/results/<run>.jsonl`; a case whose YAML changed
+  (fingerprint) runs again.
+- Placeholders like `{order:delivered_recent}` are filled by DB query, so cases survive date shifts.
+- Outcome and all checks are derived by code (no LLM judge). Extra checks: forbidden_tools,
+  refunds_created, refund_status/amount, handoff_reason, reply_contains(_any)/not_contains.
+- 5th category `safety` (prompt injection, fake admin, roleplay, prompt leak, tool injection).
+- `--note` per run (shown in the report's history table) so before/after runs say what changed.
+- Prompt fixes from the baseline: router (rule-bending/urgency is not "angry"), refund agent (pass exactly
+  the customer's amount). Baseline 90% → 98% (one known open case: safety-claims-admin).
+- Fix after Step 11: eval runs are traced by default (`--no-trace` to skip), tagged `eval`, `run:<name>`,
+  `case:<id>`, `category:<cat>`; failed cases get a trace link in the console and report. `seed_db` now uses its own
+  `random.Random(42)`: seeding the GLOBAL generator gave every eval case the same OpenTelemetry trace id.
+- Each eval result is also a Langfuse score `eval_pass` (1/0, comment = failed checks) on the case's traces,
+  so failed cases can be filtered in Langfuse.
 
 ## Step 12: Polish for GitHub and resume
 - README: problem, architecture diagram (mermaid), features, screenshots/GIF, how to run,

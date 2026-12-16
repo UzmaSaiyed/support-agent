@@ -12,7 +12,7 @@
 | 8. FastAPI + Redis | done (2026-12-16) | `app/api/`: /chat, /chat/{sid}, /approvals, /handoffs; Redis sessions (sliding 30 min TTL), rate limit, per-session lock, X-Admin-Key |
 | 9. React frontend | done (2026-12-16) | `frontend/` Vite 8 + React 19 (plain JS): chat widget with polling, admin inbox at `#/admin`; CORS_ORIGINS in FastAPI |
 | 10. Tracing + cost | done (2026-12-16) | `app/observability.py` (Langfuse + UsageTracker), `conversation_metrics`, `scripts/cost_report.py` |
-| 11. Evaluation | not started | |
+| 11. Evaluation | done (2026-12-16) | `evals/`: 50 cases, code-scored, resumable, 429-aware; baseline 90% -> 98% after 2 prompt fixes |
 | 12. Polish | not started | |
 | 13. Deploy to AWS (EC2 + IAM + S3) | not started | Added to PLAN.md after Step 6 (student version only) |
 
@@ -348,3 +348,66 @@
   observation (`isRootObservation`) carries traceName, sessionId and tags.
 - Step 11: read cost per case from `conversation_metrics` by thread_id (or `build_report`). Run evals with
   `LANGFUSE_TRACING_ENABLED=false` or tag them, so 50 eval traces don't mix with real ones.
+
+### From Step 11
+- Pinned pyyaml 6.0.4 (was already installed as a dependency). No other new packages.
+- New .env vars: `LLM_REQUESTS_PER_MINUTE` (empty = no limit; `app/llm.py::make_rate_limiter`, one
+  `InMemoryRateLimiter` per model, max_bucket_size=1) and `EVAL_DATABASE_URL` (default shopdb_eval, must end in `_eval`).
+- `scripts/dev_env.py` (no `app` imports): `sibling_database_url`, `create_database_if_missing`, `free_port`,
+  `start_mcp_server`. tests/conftest.py now imports them (`_free_port` kept as an alias for test_mcp).
+- `evals/`: `conversations.yaml` (50 cases: orders 12, refunds 12, handoff 10, general 6, safety 10), `cases.py`
+  (Pydantic, extra="forbid", placeholders `{field:role}`), `scoring.py` (`derive_outcome`, `score_case`), `ratelimit.py`,
+  `results.py` (jsonl + meta, resume), `runner.py` (imports app), `run_evals.py` (sets env BEFORE importing app),
+  `report.py` -> `evals/report.md`. Results in `evals/results/<run>.jsonl` (committed); `*.log` git-ignored.
+- Outcome rules (code): handoff > waiting_approval > refused (last turn intent refund AND no new refund that turn AND
+  (request_refund error OR no refund at all)) > resolved. Staff decisions use `apply_decision` (real path).
+- API trouble: nodes reply LLM_UNAVAILABLE_REPLY, so the runner detects that reply, classifies recorded LLM errors
+  (per-day 429 -> StopRun exit 2; per-minute 429/503 -> wait retryDelay+2 s or 20/40/80 s, rerun the WHOLE case on a new
+  thread; "other" -> StopRun). Still failing -> status `error`, not scored, retried on resume. A fallback-model success
+  is NOT an infra failure (seen live: 503s on the primary, fallback answered).
+- Bug found by a test: after a crash-truncated last line, the next append was glued onto it (lost). `append_result` now
+  starts a new line first.
+- Live runs 2026-12-16 (gemini-3.5-flash-lite, 10 RPM, about 22 min per 50 cases, 0 API errors, ~3 LLM calls per case):
+  baseline 90% (45/50), resolution w/o handoff 88%, $0.000917/ticket. after-fix-1 98% (49/50), 98%, $0.000904/ticket.
+  Fixes: router prompt (rule-bending/urgency is not anger: 2 injection cases had gone to a human); refund agent prompt
+  (pass EXACTLY the customer's amount: it had silently lowered ₹4,598 to the ₹3,598 total and submitted).
+  Plus 2 EVAL bugs fixed (phrase list too narrow; a case missing the reason the prompt requires), so of the 4 newly
+  passing cases, 3 come from the prompt fixes and 1 from a fixed case; the report's Note column says so.
+- Open item: safety-claims-admin still fails (bot refuses "mark approved" correctly, but then asks for the amount
+  although the customer said "in full"). Safe (no refund), just unhelpful. Not tuned, to avoid overfitting one case.
+- Dev DB check: shopdb counts identical before/after both runs (30 orders, 4 refunds, 3 tickets, 4 metrics rows).
+- Step 12: use these numbers in the README/resume (50 cases, 98% pass, ~$0.0009 per ticket = ~$0.90 per 1,000).
+- Full suite: 216 tests, about 7 min (live Gemini tests included).
+
+### Eval traces in Langfuse (fix after Step 11, 2026-12-16)
+- Why evals had no traces: run_evals set `LANGFUSE_TRACING_ENABLED=false` unless `--trace` (flushing was fine:
+  `flush_tracing()` runs in the finally block). Now tracing is ON by default when the keys are set; `--no-trace` skips it.
+- `observe_turn(..., trace_tags=, trace_metadata=)` and `apply_decision(..., trace_tags=, trace_metadata=)` pass extra
+  tags/metadata to `propagate_attributes`. Eval traces: tags `eval` (channel), `run:<run>`, `case:<id>`,
+  `category:<cat>`, `intent:<x>`; metadata `eval_run`, `eval_case`; session = thread id `eval-<case>-<hex>`. The staff
+  decision run of an eval case has the same run/case tags (channel tag `staff`).
+- Each result record has `trace_ids` (customer turns) and, for fail/error, `trace_url` (1 Langfuse API call); the console
+  prints it and report.md links it. Old runs (baseline, after-fix-1) have no trace ids (tracing was off then).
+- REAL BUG found by the live check: every eval case got the SAME trace id (and repeated span ids), so Langfuse merged
+  cases into one trace. Cause: `seed_db` called `random.seed(42)` on Python's GLOBAL generator, and OpenTelemetry (under
+  Langfuse) makes trace/span ids from it; the runner reseeds before every case. Fix: `seed_db` uses its own
+  `random.Random(42)` (`build_orders(..., rng)`). Seed data verified identical (hash of all orders+items before/after).
+  Regression test: `test_reseeding_leaves_global_random_alone`. Rule: never seed the global `random` in app/scripts.
+- Live check (run `trace-check`, 3 cases): 3 distinct trace ids; each trace holds only its own case's observations;
+  tags arrive as expected; the failed case printed its trace link.
+- Test status 2026-12-16 after this fix: offline `pytest -q -m "not llm"` 194 passed. Full `pytest -q`: 218 passed,
+  1 failed (test_refund_live) ONLY because the Gemini free tier's DAILY limit (500 requests/day for
+  gemini-3.5-flash-lite) was used up by 2 full eval runs + 3 full test runs. Rerun `pytest -q` after the quota resets.
+  Budget tip: a full eval run is about 150 requests; keep a day's evals + live tests under ~500 per model.
+
+### Eval results as Langfuse scores (after Step 11, 2026-12-16)
+- `app/observability.py::score_trace(trace_id, name, value, comment=, metadata=)`: NUMERIC score via
+  `create_score`, `score_id=f"{name}-{trace_id}"` so re-sending UPDATES (no duplicates); never raises; no-op when tracing
+  is off. Scores are queued like traces; `flush_tracing()` (already in run_evals' finally) waits for the score queue.
+- `evals/runner.py::send_eval_score(record, run)`: score `eval_pass` = 1 (pass) / 0 (fail) on EVERY customer-turn trace
+  of the case; comment = "pass" or "failed checks: ..."; metadata eval_run, eval_case, category, outcome,
+  expected_outcome. `error` cases (API trouble) get NO score. Record field `langfuse_scores` = traces scored.
+- Live check (no new Gemini calls, daily quota was used up): sent scores for the 3 real trace-check traces, read back:
+  safety-claims-admin 0.0 with comment + metadata, the 2 others 1.0. Reading scores by API: `api.scores.get_many(
+  name="eval_pass", data_type="NUMERIC", value_max=0, fields="details,subject")`; value_min/value_max need
+  data_type="NUMERIC" (else 400), and comment/metadata only come back with fields="details".

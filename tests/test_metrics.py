@@ -209,3 +209,62 @@ def test_trace_id_is_saved_and_intent_reaches_the_trace(monkeypatch):
     assert finished == ["order"]
     assert handler.llm_calls == 1  # the handler really received the run's events
     assert metrics(thread_id).last_trace_id == FakeRoot.trace_id
+
+
+def test_extra_tags_and_metadata_reach_langfuse(monkeypatch):
+    """Step 11: the REAL _start_trace hands channel + extra tags + metadata to Langfuse's
+    propagate_attributes (which writes them on every span of the trace). Only the Langfuse
+    client and CallbackHandler are faked; no network."""
+    import contextlib
+
+    import langfuse
+    import langfuse.langchain
+
+    captured = {}
+
+    @contextlib.contextmanager
+    def fake_propagate(**kwargs):
+        captured.update(kwargs)
+        yield
+
+    class FakeClient:
+        def start_as_current_observation(self, **kwargs):
+            return contextlib.nullcontext(object())
+
+    monkeypatch.setattr(langfuse, "propagate_attributes", fake_propagate)
+    monkeypatch.setattr(langfuse.langchain, "CallbackHandler", lambda: None)
+    monkeypatch.setattr(observability, "_langfuse", lambda: FakeClient())
+
+    with contextlib.ExitStack() as stack:
+        observability._start_trace(stack, "eval-x-1", "eval", "hi", ["run:baseline", "case:x"],
+                                   {"eval_run": "baseline", "eval_case": "x"})
+
+    assert captured["session_id"] == "eval-x-1"
+    assert captured["tags"] == ["eval", "run:baseline", "case:x"]
+    assert captured["metadata"] == {"eval_run": "baseline", "eval_case": "x"}
+
+
+def test_score_trace_sends_an_idempotent_numeric_score(monkeypatch):
+    sent = []
+
+    class FakeClient:
+        def create_score(self, **kwargs):
+            sent.append(kwargs)
+
+    monkeypatch.setattr(observability, "_langfuse", lambda: FakeClient())
+    monkeypatch.setattr(observability, "settings", replace(settings, langfuse_enabled=True))
+
+    assert observability.score_trace("t1", "eval_pass", 0, comment="failed checks: outcome", metadata={"a": "b"})
+    assert sent == [{"name": "eval_pass", "value": 0, "trace_id": "t1", "score_id": "eval_pass-t1",
+                     "data_type": "NUMERIC", "comment": "failed checks: outcome", "metadata": {"a": "b"}}]
+
+
+def test_score_trace_never_raises_and_is_off_without_tracing(monkeypatch):
+    class DownClient:
+        def create_score(self, **kwargs):
+            raise ConnectionError("langfuse down")
+
+    monkeypatch.setattr(observability, "_langfuse", lambda: DownClient())
+    assert observability.score_trace("t1", "eval_pass", 1) is False  # tracing off (tests): nothing sent
+    monkeypatch.setattr(observability, "settings", replace(settings, langfuse_enabled=True))
+    assert observability.score_trace("t1", "eval_pass", 1) is False  # down: logged, not raised

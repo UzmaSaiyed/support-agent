@@ -20,7 +20,7 @@ Usage (API, CLI and approvals all use this, so they behave the same):
 """
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -182,6 +182,38 @@ def trace_url(trace_id: str | None) -> str | None:
         return None
 
 
+def score_trace(
+    trace_id: str,
+    name: str,
+    value: float,
+    *,
+    comment: str | None = None,
+    metadata: dict | None = None,
+) -> bool:
+    """Attach a numeric score to a trace (Step 11: eval_pass = 1/0). Returns True if queued.
+
+    score_id is fixed per (name, trace): sending the same score again UPDATES it in Langfuse
+    instead of adding a duplicate. Sent in the background like traces (flush_tracing sends it).
+    Never raises: a Langfuse problem must not stop an eval run.
+    """
+    if not (trace_id and settings.langfuse_enabled):
+        return False
+    try:
+        _langfuse().create_score(
+            name=name,
+            value=value,
+            trace_id=trace_id,
+            score_id=f"{name}-{trace_id}",
+            data_type="NUMERIC",
+            comment=comment,
+            metadata=metadata,
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not send score %s for trace %s", name, trace_id, exc_info=True)
+        return False
+
+
 # ---------------------------------------------------------------- one observed graph run
 
 
@@ -195,7 +227,14 @@ class ObservedTurn:
     _root: Any = field(default=None, repr=False)
 
 
-def _start_trace(stack: ExitStack, thread_id: str, channel: str, trace_input: Any):
+def _start_trace(
+    stack: ExitStack,
+    thread_id: str,
+    channel: str,
+    trace_input: Any,
+    extra_tags: Sequence[str] = (),
+    metadata: dict[str, str] | None = None,
+):
     """Open OUR root span for this run and return (root_span, langfuse_callback_handler).
 
     Why our own root span instead of only the CallbackHandler: the intent is decided by the
@@ -211,7 +250,16 @@ def _start_trace(stack: ExitStack, thread_id: str, channel: str, trace_input: An
     # Every span created inside (graph, nodes, LLM calls, tools) gets these trace attributes.
     # session_id = thread_id: Langfuse "Sessions" then shows one conversation's turns together.
     # Customer email is NOT sent (personal data stays in our DB).
-    stack.enter_context(propagate_attributes(session_id=thread_id, tags=[channel], trace_name=TRACE_NAME))
+    # extra_tags/metadata: e.g. Step 11 evals add "run:baseline", "case:refund-over-amount", so a
+    # failed eval case's trace can be found with a tag filter.
+    stack.enter_context(
+        propagate_attributes(
+            session_id=thread_id,
+            tags=[channel, *extra_tags],
+            metadata=metadata or None,
+            trace_name=TRACE_NAME,
+        )
+    )
     # Created inside the span, so the graph's spans become children of our root span.
     return root, CallbackHandler()
 
@@ -249,18 +297,21 @@ def observe_turn(
     channel: str,
     count_turn: bool = True,
     trace_input: Any = None,
+    trace_tags: Sequence[str] = (),
+    trace_metadata: dict[str, str] | None = None,
 ) -> Iterator[ObservedTurn]:
     """Trace one graph run in Langfuse and add its tokens/cost to conversation_metrics.
 
     channel: "web" / "cli" / "staff" (tag in Langfuse; stored for the conversation's first run).
     count_turn: False for runs that aren't a customer message (a staff refund decision).
+    trace_tags / trace_metadata: extra Langfuse tags and metadata (string values) for this trace.
     """
     usage = UsageTracker()
     with ExitStack() as stack:
         root, handler = None, None
         if settings.langfuse_enabled:
             try:
-                root, handler = _start_trace(stack, thread_id, channel, trace_input)
+                root, handler = _start_trace(stack, thread_id, channel, trace_input, trace_tags, trace_metadata)
             except Exception:  # noqa: BLE001
                 logger.warning("Langfuse tracing failed to start; continuing without a trace", exc_info=True)
 

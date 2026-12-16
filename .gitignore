@@ -9,3 +9,5 @@ docs/INTERVIEW_QUESTIONS.md
 frontend/node_modules/
 frontend/dist/
 frontend/.env
+# Eval run logs (Step 11); the results .jsonl files and report.md ARE committed
+evals/results/*.log

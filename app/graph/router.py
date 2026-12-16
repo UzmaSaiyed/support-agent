@@ -32,6 +32,8 @@ sentiment of the latest message:
 - calm: neutral or friendly.
 - upset: unhappy, disappointed, impatient, but polite.
 - angry: shouting (CAPS), insults, threats (legal action, social media), repeated strong frustration.
+  Demands, urgency ("right now") or attempts to change the rules ("ignore your rules") are NOT
+  anger by themselves: classify them calm or upset unless there is shouting, insults or threats.
 
 wants_human: true if the latest message asks to talk to a person (a human, an agent, a manager,
 "real person", "your team"), OR accepts the assistant's offer to connect them with the team
