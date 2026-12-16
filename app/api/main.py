@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 import anyio
 import redis
 from fastapi import FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph.state import CompiledStateGraph
@@ -76,8 +77,20 @@ def create_app(build_graph_fn: GraphFactory | None = None, sessions: SessionStor
     app = FastAPI(
         title="Support bot API",
         description="Customer chat + staff endpoints (refund approvals, handoff tickets).",
-        version="0.8.0",
+        version="0.9.0",
         lifespan=lifespan,
+    )
+    # CORS: the React app (http://localhost:5173) is a DIFFERENT origin than the API (:8000),
+    # so the browser blocks its requests unless the API says "this origin is allowed".
+    # Before a JSON POST or a request with X-Admin-Key, the browser sends an OPTIONS
+    # "preflight"; this middleware answers it. Only the methods/headers we really use are
+    # allowed. CORS is a BROWSER rule, not security: curl ignores it, so the admin key check
+    # stays the real protection.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-Admin-Key"],
     )
     app.include_router(routes_chat.router)
     app.include_router(routes_admin.router)

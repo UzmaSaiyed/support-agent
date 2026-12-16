@@ -313,3 +313,43 @@ def test_redis_down_returns_503(make_client):
 
 def test_health(make_client):
     assert make_client([]).get("/health").json() == {"ok": True}
+
+
+# --- CORS (Step 9): only our own frontend may call the API from a browser -------------------
+
+FRONTEND = "http://localhost:5173"  # default CORS_ORIGINS
+
+
+def preflight(client, path, origin, request_headers="content-type"):
+    # What the browser sends BEFORE a JSON POST from another origin: "may I?"
+    return client.options(
+        path,
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": request_headers,
+        },
+    )
+
+
+def test_cors_preflight_allows_the_frontend(make_client):
+    client = make_client([])
+    resp = preflight(client, "/chat", FRONTEND)
+    assert resp.status_code == 200
+    assert resp.headers["access-control-allow-origin"] == FRONTEND
+    # A normal request from the frontend also carries the header, or the browser hides the reply.
+    assert client.get("/health", headers={"Origin": FRONTEND}).headers["access-control-allow-origin"] == FRONTEND
+
+
+def test_cors_preflight_allows_the_admin_key_header(make_client):
+    resp = preflight(make_client([]), "/approvals/1", FRONTEND, request_headers="content-type,x-admin-key")
+    assert resp.status_code == 200
+    assert "x-admin-key" in resp.headers["access-control-allow-headers"].lower()
+
+
+def test_cors_blocks_other_origins(make_client):
+    client = make_client([])
+    resp = preflight(client, "/chat", "http://evil.example")
+    assert resp.status_code == 400  # Starlette refuses the preflight
+    assert "access-control-allow-origin" not in resp.headers
+    assert "access-control-allow-origin" not in client.get("/health", headers={"Origin": "http://evil.example"}).headers

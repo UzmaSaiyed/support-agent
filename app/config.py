@@ -36,6 +36,14 @@ class Settings:
     # Staff endpoints (approve refunds, close tickets) need header X-Admin-Key with this value.
     # Empty = staff endpoints are switched off (fail closed: no key never means "open to all").
     admin_api_key: str | None
+    # Step 9: web pages (origins) allowed to call the API from a browser. Never "*": staff
+    # endpoints take a key header, and only our own frontend should be able to send it.
+    cors_origins: list[str]
+
+
+def _csv(name: str, default: str) -> list[str]:
+    # "a, b,," -> ["a", "b"]: one env var can hold several origins (dev + deployed site).
+    return [part.strip() for part in os.getenv(name, default).split(",") if part.strip()]
 
 
 def _optional(name: str) -> str | None:
@@ -66,6 +74,8 @@ settings = Settings(
     session_ttl_seconds=int(os.getenv("SESSION_TTL_SECONDS") or 1800),  # 30 minutes
     rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE") or 20),
     admin_api_key=_optional("ADMIN_API_KEY"),
+    # 5173 = Vite's dev server port.
+    cors_origins=_csv("CORS_ORIGINS", "http://localhost:5173"),
 )
 
 # API keys are NOT stored in Settings on purpose. Each provider package reads its own

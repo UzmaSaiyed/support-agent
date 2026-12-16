@@ -10,7 +10,7 @@
 | 6. Human handoff | done (2026-12-11) | `handoff_tickets` table, rules in code, LLM summary + code fallback, general agent, handoffs CLI |
 | 7. MCP server + allow-lists | done (2026-12-11) | FastMCP server over streamable HTTP, agents load tools via langchain-mcp-adapters, allow-list dict, thread_id injected by code |
 | 8. FastAPI + Redis | done (2026-12-16) | `app/api/`: /chat, /chat/{sid}, /approvals, /handoffs; Redis sessions (sliding 30 min TTL), rate limit, per-session lock, X-Admin-Key |
-| 9. React frontend | not started | |
+| 9. React frontend | done (2026-12-16) | `frontend/` Vite 8 + React 19 (plain JS): chat widget with polling, admin inbox at `#/admin`; CORS_ORIGINS in FastAPI |
 | 10. Tracing + cost | not started | |
 | 11. Evaluation | not started | |
 | 12. Polish | not started | |
@@ -274,3 +274,33 @@
   db 15 (refuses db 0) and ADMIN_API_KEY=test-admin-key before importing app. Full suite: 173 tests, about 4 min.
 - Live check 2026-12-16 (dev DB): order question, refund #2 -> approved via API -> shown in history, angry -> ticket #4
   -> closed -> bot answered again. All OK.
+
+### From Step 9
+- Frontend: `frontend/` scaffolded with create-vite 9.4.1 (template react). Exact versions (`.npmrc` save-exact):
+  react/react-dom 19.3.1, vite 8.4.3, @vitejs/plugin-react 6.3.1, oxlint 1.97.0 (Vite's default linter now, not
+  ESLint). Node v24.12.0, npm 11.6.2. `package-lock.json` is committed; `node_modules/`, `dist/`, `.env` are ignored.
+  No other libraries: hash routing (`#/admin`), plain CSS (`src/styles.css`).
+- Files: `src/api.js` (all fetch calls, `ApiError` with status + FastAPI `detail`), `App.jsx` (hash route),
+  `StorePage.jsx`, `ChatWidget.jsx`, `AdminPage.jsx`. `npm run lint` enables `react/exhaustive-deps`; one
+  `set-state-in-effect` false positive is silenced with a comment in AdminPage.
+- `frontend/.env`: `VITE_API_URL` only (public; baked into the bundle at build time). The admin key is typed in the
+  admin page and kept in sessionStorage; verified the built bundle doesn't contain it.
+- Chat widget: session id comes from the SERVER on the first message, then lives in localStorage
+  (`mockshop.chatSessionId`). History is loaded with `GET /chat/{sid}` (404 -> forget id). Polls every 3 s while status
+  is waiting_approval/with_human (that also keeps the Redis TTL alive). Input is disabled while waiting_approval (the
+  server wouldn't pass the message to the graph anyway). Failed sends (429/409/503) are removed and the text is put
+  back in the box.
+- Admin page: lists refunds + open tickets, auto refresh 10 s, approve/reject/close with optional note, shows the API's
+  message (e.g. customer_notified). 401 -> signs out with "Wrong admin key".
+- Backend: new `.env` var `CORS_ORIGINS` (comma-separated, default `http://localhost:5173`), `CORSMiddleware` with
+  GET/POST and Content-Type + X-Admin-Key only. API version 0.9.0. Step 13: add the S3 website URL to CORS_ORIGINS and
+  set VITE_API_URL to the EC2 URL before `npm run build`. Note: S3 website endpoints are http only, and some browser
+  APIs (e.g. crypto.randomUUID) need https; the frontend doesn't use them.
+- Run: `python -m app.mcp_server`, `uvicorn app.api.main:app --reload --port 8000`, `cd frontend; npm run dev` ->
+  http://localhost:5173 (store + chat) and http://localhost:5173/#/admin.
+- Tests: 3 CORS tests in `tests/test_api.py` (preflight allowed, X-Admin-Key allowed, other origin refused). No
+  frontend unit tests (Vitest could be added in Step 12). Full suite: 176 tests, about 4.5 min.
+- Live check 2026-12-16 (dev DB, API calls with the browser's Origin header): refund #3 for ORD-1022 ->
+  waiting_approval -> approved via /approvals -> GET /chat showed the approval and status ok. The visual click-through
+  in the browser is for the user to do (no browser tool was available in that session).
+- Seed dates shift daily: the store page's example order (ORD-1023) may stop being refundable after ~3 weeks.
