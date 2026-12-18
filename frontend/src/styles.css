@@ -104,15 +104,7 @@ input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
 /* margin: auto 0 centers the welcome block vertically in the empty message area */
 .chat-empty { margin: auto 0; text-align: center; }
 .chat-empty h1 { font-size: 1.6rem; margin: 0 0 6px; }
-.chat-empty p { margin: 0 0 18px; }
-.examples {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px;
-  max-width: 560px;
-  margin: 0 auto;
-}
-.examples button { text-align: left; padding: 12px 14px; line-height: 1.35; }
+.chat-empty p { margin: 0; }
 .bubble {
   max-width: 80%;
   padding: 8px 12px;
@@ -134,7 +126,6 @@ input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
   .chat-banner { padding: 8px 12px; }
   .chat-messages { padding: 12px; }
   .bubble { max-width: 88%; }
-  .examples { grid-template-columns: 1fr; }
 }
 
 /* typing indicator: three dots that bounce one after the other */

@@ -427,3 +427,6 @@
   session id, so the server creates a new session (old transcript stays in Postgres). Disabled while a reply is in
   flight (it would bring the old session id back) and when there's nothing to clear; asks `window.confirm` first if a
   refund is waiting or a human has the chat (that answer only shows in the old chat).
+- Example questions removed again (user's choice, 2026-12-18): the empty chat shows only the greeting
+  "Hi! How can we help?". `send(text)` stays separate from the form handler. For demos, type the questions
+  (e.g. "Where is my order ORD-1026?"; run `python -m scripts.seed_db` to see which orders are refundable now).

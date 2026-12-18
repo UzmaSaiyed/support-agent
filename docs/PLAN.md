@@ -258,6 +258,7 @@ Added while building:
   mobile) with 4 clickable example questions when empty; `ChatWidget.jsx` -> `ChatPage.jsx`, `StorePage.jsx` removed.
 - "New chat" button in the chat header: forgets the session id in the browser (no reload, no new endpoint);
   disabled while a reply is in flight, confirms first if a refund/human answer is still pending.
+- Example questions removed later (user's choice): the empty chat shows only a greeting.
 
 ## Step 12: Polish for GitHub and resume
 - README: problem, architecture diagram (mermaid), features, screenshots/GIF, how to run,

@@ -12,16 +12,6 @@ const BANNERS = {
   with_human: 'A member of our team has your conversation and will reply soon.',
 }
 
-// Shown only while the chat is empty, so a first-time visitor knows what the bot can do.
-// Seed dates move with "today", so ORD-1023 can leave the 30-day refund window over time.
-// Run `python -m scripts.seed_db` to see which orders are refundable right now.
-const EXAMPLES = [
-  'Where is my order ORD-1026?',
-  'I want a refund for ORD-1023, it arrived broken.',
-  'What is your refund policy?',
-  "I'd like to talk to a person.",
-]
-
 // The customer page: the whole page is the chat (no floating bubble).
 export default function ChatPage() {
   // The server creates the session id on the first message; we only remember it.
@@ -92,8 +82,8 @@ export default function ChatPage() {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, sending])
 
-  // Shared by the form and the example buttons, so both paths behave exactly the same
-  // (optimistic update, rollback on error, session id handling).
+  // Sends one message: optimistic update, rollback on error, session id handling.
+  // Kept separate from the form handler so anything else that sends text can reuse it.
   async function send(rawText) {
     const text = rawText.trim()
     if (!text || sending) return
@@ -177,20 +167,7 @@ export default function ChatPage() {
         {messages.length === 0 && !sending && (
           <div className="chat-empty">
             <h1>Hi! How can we help?</h1>
-            <p className="muted">Type a question below, or try one of these:</p>
-            <div className="examples">
-              {EXAMPLES.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  className="secondary"
-                  onClick={() => send(q)}
-                  disabled={inputDisabled}
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
+            <p className="muted">Ask about an order or a refund below.</p>
           </div>
         )}
         {messages.map((m, i) => (
