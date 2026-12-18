@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import AdminPage from './AdminPage.jsx'
-import StorePage from './StorePage.jsx'
+import ChatPage from './ChatPage.jsx'
 
 // Two pages, chosen by the part of the URL after "#": "#/admin" = staff inbox, anything
-// else = the store with the chat widget. A hash route needs no router library and works on
+// else = the full-page customer chat. A hash route needs no router library and works on
 // a static host like S3 (Step 13): the server always serves index.html, the browser does the rest.
 function currentPage() {
-  return window.location.hash.startsWith('#/admin') ? 'admin' : 'store'
+  return window.location.hash.startsWith('#/admin') ? 'admin' : 'chat'
 }
 
 export default function App() {
@@ -18,5 +18,5 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange) // cleanup
   }, [])
 
-  return page === 'admin' ? <AdminPage /> : <StorePage />
+  return page === 'admin' ? <AdminPage /> : <ChatPage />
 }

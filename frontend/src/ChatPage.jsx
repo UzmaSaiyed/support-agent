@@ -12,8 +12,18 @@ const BANNERS = {
   with_human: 'A member of our team has your conversation and will reply soon.',
 }
 
-export default function ChatWidget() {
-  const [open, setOpen] = useState(false)
+// Shown only while the chat is empty, so a first-time visitor knows what the bot can do.
+// Seed dates move with "today", so ORD-1023 can leave the 30-day refund window over time.
+// Run `python -m scripts.seed_db` to see which orders are refundable right now.
+const EXAMPLES = [
+  'Where is my order ORD-1026?',
+  'I want a refund for ORD-1023, it arrived broken.',
+  'What is your refund policy?',
+  "I'd like to talk to a person.",
+]
+
+// The customer page: the whole page is the chat (no floating bubble).
+export default function ChatPage() {
   // The server creates the session id on the first message; we only remember it.
   const [sessionId, setSessionId] = useState(() => localStorage.getItem(SESSION_KEY))
   const [messages, setMessages] = useState([]) // [{role: 'customer' | 'bot', text}]
@@ -80,11 +90,12 @@ export default function ChatWidget() {
   // Keep the newest message in view.
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, sending, open])
+  }, [messages, sending])
 
-  async function handleSend(e) {
-    e.preventDefault() // a <form> submit would otherwise reload the page
-    const text = input.trim()
+  // Shared by the form and the example buttons, so both paths behave exactly the same
+  // (optimistic update, rollback on error, session id handling).
+  async function send(rawText) {
+    const text = rawText.trim()
     if (!text || sending) return
 
     // Show the customer's message at once ("optimistic update"); the bot's reply follows.
@@ -113,62 +124,77 @@ export default function ChatWidget() {
     }
   }
 
+  function handleSubmit(e) {
+    e.preventDefault() // a <form> submit would otherwise reload the page
+    send(input)
+  }
+
   // While a refund waits, the server doesn't pass new messages to the bot anyway, so we
   // disable the box instead of letting the customer type into the void.
   const inputDisabled = sending || status === 'waiting_approval'
 
   return (
-    <>
-      {open && (
-        <section className="chat-panel" aria-label="Support chat">
-          <header className="chat-header">
-            <span>Support</span>
-            <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Close chat">
-              ×
-            </button>
-          </header>
+    <div className="chat-page">
+      <header className="chat-header">
+        <div>
+          <div className="brand">MockShop Support</div>
+          <div className="muted small">Ask about an order or a refund</div>
+        </div>
+        <a href="#/admin" className="muted-link small">Staff inbox</a>
+      </header>
 
-          {BANNERS[status] && <div className={`chat-banner ${status}`}>{BANNERS[status]}</div>}
+      {BANNERS[status] && <div className={`chat-banner ${status}`}>{BANNERS[status]}</div>}
 
-          <div className="chat-messages">
-            {messages.length === 0 && (
-              <p className="chat-empty">Hi! Ask me about an order or a refund.</p>
-            )}
-            {messages.map((m, i) => (
-              <div key={i} className={`bubble ${m.role}`}>
-                {m.text}
-              </div>
-            ))}
-            {sending && (
-              <div className="bubble bot typing" aria-label="Bot is typing">
-                <span />
-                <span />
-                <span />
-              </div>
-            )}
-            {error && <div className="chat-error">{error}</div>}
-            <div ref={endRef} />
+      <main className="chat-messages" aria-label="Support chat">
+        {messages.length === 0 && !sending && (
+          <div className="chat-empty">
+            <h1>Hi! How can we help?</h1>
+            <p className="muted">Type a question below, or try one of these:</p>
+            <div className="examples">
+              {EXAMPLES.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className="secondary"
+                  onClick={() => send(q)}
+                  disabled={inputDisabled}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
           </div>
+        )}
+        {messages.map((m, i) => (
+          <div key={i} className={`bubble ${m.role}`}>
+            {m.text}
+          </div>
+        ))}
+        {sending && (
+          <div className="bubble bot typing" aria-label="Bot is typing">
+            <span />
+            <span />
+            <span />
+          </div>
+        )}
+        {error && <div className="chat-error">{error}</div>}
+        <div ref={endRef} />
+      </main>
 
-          <form className="chat-input" onSubmit={handleSend}>
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={status === 'waiting_approval' ? 'Waiting for review…' : 'Type a message…'}
-              maxLength={2000} // same limit as the API's ChatRequest
-              disabled={inputDisabled}
-              autoFocus
-            />
-            <button type="submit" disabled={inputDisabled || !input.trim()}>
-              Send
-            </button>
-          </form>
-        </section>
-      )}
-
-      <button className="chat-bubble" onClick={() => setOpen((o) => !o)} aria-label="Open support chat">
-        {open ? '×' : '💬'}
-      </button>
-    </>
+      <form className="chat-input" onSubmit={handleSubmit}>
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder={status === 'waiting_approval' ? 'Waiting for review…' : 'Type a message…'}
+          maxLength={2000} // same limit as the API's ChatRequest
+          disabled={inputDisabled}
+          aria-label="Message"
+          autoFocus
+        />
+        <button type="submit" disabled={inputDisabled || !input.trim()}>
+          Send
+        </button>
+      </form>
+    </div>
   )
 }

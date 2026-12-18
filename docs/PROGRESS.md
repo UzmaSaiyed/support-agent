@@ -411,3 +411,14 @@
   safety-claims-admin 0.0 with comment + metadata, the 2 others 1.0. Reading scores by API: `api.scores.get_many(
   name="eval_pass", data_type="NUMERIC", value_max=0, fields="details,subject")`; value_min/value_max need
   data_type="NUMERIC" (else 400), and comment/metadata only come back with fields="details".
+
+### Customer page = full-page chat (after Step 11, 2026-12-18)
+- The floating chat bubble is gone: the customer route (anything but `#/admin`) is now one full-page chat column
+  (header "MockShop Support" + Staff inbox link, banner, scrolling messages, input at the bottom; max-width 760px,
+  `100dvh`, phone layout under 600px). Use this page for the Step 12 screenshots/GIF.
+- `src/ChatWidget.jsx` -> `src/ChatPage.jsx` (git mv); `src/StorePage.jsx` deleted; `App.jsx` renders `ChatPage`.
+  Chat logic unchanged (history load, 404 reset, 3 s polling, optimistic send + rollback, input disabled while
+  waiting_approval). `handleSend` split into `send(text)` + form handler so example buttons reuse the same path.
+- Empty chat shows 4 clickable examples (`EXAMPLES` in ChatPage.jsx): ORD-1026 status, ORD-1023 refund (may stop being
+  refundable as seed dates shift), refund policy, talk to a person. Clicking one sends it at once.
+- AdminPage unchanged (its "Store" link to `#/` now opens the chat). Still no frontend unit tests (Vitest -> Step 12).

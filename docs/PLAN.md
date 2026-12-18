@@ -254,6 +254,8 @@ Added while building:
   `random.Random(42)`: seeding the GLOBAL generator gave every eval case the same OpenTelemetry trace id.
 - Each eval result is also a Langfuse score `eval_pass` (1/0, comment = failed checks) on the case's traces,
   so failed cases can be filtered in Langfuse.
+- Fix after Step 11: the customer page is now a full-page chat (no floating bubble, centered column, works on
+  mobile) with 4 clickable example questions when empty; `ChatWidget.jsx` -> `ChatPage.jsx`, `StorePage.jsx` removed.
 
 ## Step 12: Polish for GitHub and resume
 - README: problem, architecture diagram (mermaid), features, screenshots/GIF, how to run,
