@@ -1,0 +1,99 @@
+# CI: runs on every push and pull request (Step 12).
+#
+# The backend job runs the WHOLE pytest suite against real Postgres + Redis (service
+# containers), the same way it runs on a laptop with `docker compose up -d`.
+# No secrets are used: there is no GOOGLE_API_KEY here, so the live LLM tests
+# (marked @pytest.mark.llm) skip themselves via skipif, and tests/conftest.py blanks the
+# Langfuse keys, so no traces are sent. CI is free, needs no setup, and can't leak keys.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+# Read-only token: this workflow only checks out code, it never writes to the repo.
+permissions:
+  contents: read
+
+# A new push to the same branch cancels the older, now pointless run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      # Same images as docker-compose.yml. GitHub starts them before the steps and waits
+      # for the health check, so the tests never race a database that is still booting.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: shop
+          # Throwaway password for a container that lives only for this run (not a secret).
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: shopdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U shop -d shopdb"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # conftest.py derives the TEST database from this (shopdb -> shopdb_test, created
+      # automatically) and uses Redis db 15, so the values match local development.
+      DATABASE_URL: postgresql+psycopg://shop:ci-only-password@localhost:5432/shopdb
+      REDIS_URL: redis://localhost:6379/0
+      # Print Python output immediately (useful if a test hangs).
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          # Cache pip downloads, keyed on requirements.txt (pinned versions).
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # -rs lists every skipped test and why ("no LLM API key; live test skipped").
+      - name: Run tests (live LLM tests skip without a key)
+        run: pytest -q -rs
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # npm ci installs EXACTLY what package-lock.json says (fails if it is out of date).
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build

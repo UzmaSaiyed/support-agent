@@ -265,6 +265,14 @@ Added while building:
   eval results table, tech stack.
 - Fill resume bullets with real numbers from Step 11.
 - ⭐ GitHub Actions: run `pytest` on every push (tests that need an LLM key are skipped).
+Added while building:
+- CI (`.github/workflows/tests.yml`) runs the WHOLE suite against real Postgres 16 + Redis 7 service containers,
+  with no secrets at all (no LLM key, no Langfuse keys). A second job runs frontend `npm ci`, lint and build.
+- Simulating CI locally found 54 offline tests that crashed without a key (build_graph built real Gemini clients
+  for models the test didn't inject). New autouse fixture `no_real_llm` (tests/conftest.py) swaps `init_chat_model`
+  for `OfflineGuardModel`, which can be built without a key but raises if called. New marker `real_llm_client` for
+  offline tests that need a real client object (no API call). Regression tests in `tests/test_offline_guard.py`.
+- Resume bullets in `docs/RESUME.md` (git-ignored, like INTERVIEW_QUESTIONS.md).
 
 ## Step 13: Deploy to AWS (student version: EC2 + IAM + S3 only)
 Build:

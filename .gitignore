@@ -5,6 +5,8 @@ __pycache__/
 .env
 # Personal interview prep notes: never committed
 docs/INTERVIEW_QUESTIONS.md
+# Personal resume bullets (Step 12): never committed
+docs/RESUME.md
 # Frontend (Step 9)
 frontend/node_modules/
 frontend/dist/

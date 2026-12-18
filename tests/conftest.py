@@ -86,6 +86,31 @@ def mcp_server():
 
 
 @pytest.fixture(autouse=True)
+def no_real_llm(request, monkeypatch):
+    """Offline tests never create a real LLM client (Step 12, found by simulating CI).
+
+    Without this, build_graph() built a real Gemini client for every model a test didn't
+    inject. That only worked because .env had GOOGLE_API_KEY: with no key (GitHub Actions)
+    54 offline tests crashed. Tests marked `llm` (live calls) or `real_llm_client` (builds a
+    real client object, no call) keep the real factory.
+    """
+    from app import llm
+
+    # get_chat_model is lru_cached: clear it before AND after, so a guard model never stays
+    # cached for a live test (and a real cached client is never reused by an offline one).
+    # Keep a reference: some tests monkeypatch llm.get_chat_model with a plain function,
+    # which has no cache_clear (and is still in place when this teardown runs).
+    cached_get_chat_model = llm.get_chat_model
+    cached_get_chat_model.cache_clear()
+    if not (request.node.get_closest_marker("llm") or request.node.get_closest_marker("real_llm_client")):
+        from tests.fakes import offline_init_chat_model
+
+        monkeypatch.setattr(llm, "init_chat_model", offline_init_chat_model)
+    yield
+    cached_get_chat_model.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def reseed(capsys):
     assert engine.url.database.endswith("_test")  # never wipe a non-test database
     # autouse + function scope: EVERY test starts from the same fresh data, so a refund

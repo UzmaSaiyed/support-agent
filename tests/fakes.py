@@ -59,6 +59,25 @@ class Overloaded503Model(ScriptedModel):
         )
 
 
+class OfflineGuardModel(ScriptedModel):
+    """Stands in for EVERY real model during offline tests (see `no_real_llm` in conftest).
+
+    Why: build_graph() builds a real model for each LLM a test doesn't inject (e.g. the
+    summary model in an order test). Gemini's client refuses to be BUILT without an API key,
+    so in CI (no key) those tests crashed before running. This guard can be built without a
+    key and is never meant to be CALLED: if an offline test reaches it, the test is missing a
+    fake and would otherwise call (and pay for) real Gemini whenever a key happens to be set.
+    """
+
+    def _generate(self, *args, **kwargs):
+        raise RuntimeError("Offline test tried to call a REAL LLM: inject a fake model, or mark the test @pytest.mark.llm")
+
+
+def offline_init_chat_model(*_args, **_kwargs) -> OfflineGuardModel:
+    """Drop-in for langchain's init_chat_model (ignores model name, provider, retries, ...)."""
+    return OfflineGuardModel(messages=iter([]))
+
+
 def scripted(*messages: AIMessage) -> ScriptedModel:
     return ScriptedModel(messages=iter(messages))
 

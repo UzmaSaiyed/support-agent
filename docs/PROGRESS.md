@@ -13,7 +13,7 @@
 | 9. React frontend | done (2026-12-16) | `frontend/` Vite 8 + React 19 (plain JS): chat widget with polling, admin inbox at `#/admin`; CORS_ORIGINS in FastAPI |
 | 10. Tracing + cost | done (2026-12-16) | `app/observability.py` (Langfuse + UsageTracker), `conversation_metrics`, `scripts/cost_report.py` |
 | 11. Evaluation | done (2026-12-16) | `evals/`: 50 cases, code-scored, resumable, 429-aware; baseline 90% -> 98% after 2 prompt fixes |
-| 12. Polish | not started | |
+| 12. Polish | done (2026-12-18) | README (mermaid, 9 screenshots, eval table), GitHub Actions CI (no secrets), docs/RESUME.md (ignored) |
 | 13. Deploy to AWS (EC2 + IAM + S3) | not started | Added to PLAN.md after Step 6 (student version only) |
 
 ## Notes for later steps
@@ -430,3 +430,30 @@
 - Example questions removed again (user's choice, 2026-12-18): the empty chat shows only the greeting
   "Hi! How can we help?". `send(text)` stays separate from the form handler. For demos, type the questions
   (e.g. "Where is my order ORD-1026?"; run `python -m scripts.seed_db` to see which orders are refundable now).
+
+### From Step 12
+- No new packages, no new .env variables.
+- `README.md`: problem, hand-written mermaid system diagram (node-level graph stays in docs/graph.md), features, all 9
+  screenshots from `docs/images/`, eval table (baseline 90%/88%/$0.000917 -> after-fix-1 98%/98%/$0.000904, by category),
+  tech stack with pinned versions, Windows run steps. CI badge points at `Uzmasaiyed/support-agent`, workflow `tests.yml`.
+  If evals are re-run, update the README table by hand from `evals/report.md`.
+- `.github/workflows/tests.yml`: on push + pull_request; `permissions: contents: read`; concurrency cancels old runs.
+  Job `backend`: postgres:16 + redis:7 service containers (health checks), env only DATABASE_URL (throwaway password
+  `ci-only-password`) and REDIS_URL, Python 3.12 with pip cache, `pytest -q -rs`. Job `frontend`: Node 24, `npm ci`,
+  `npm run lint`, `npm run build`. Actions pinned to major v7 (checkout/setup-python/setup-node, latest on 2026-12-18).
+- BUG found by simulating CI: 54 offline tests failed without GOOGLE_API_KEY. `build_graph()` builds a real model for
+  every LLM a test doesn't inject (general/summary), and ChatGoogleGenerativeAI raises at CONSTRUCTION without a key.
+  Fix (tests only, no app change): autouse fixture `no_real_llm` patches `app.llm.init_chat_model` with
+  `tests.fakes.offline_init_chat_model` -> `OfflineGuardModel` (raises "Offline test tried to call a REAL LLM" if invoked)
+  and clears the `get_chat_model` cache before/after (keeps a reference to the cached function, because some tests
+  monkeypatch get_chat_model with a plain function). Skipped for markers `llm` and new `real_llm_client`
+  (test_gemini_really_gets_one_retry builds a real client with a dummy key if none is set; no API call).
+- How to simulate CI on Windows: `$env:GOOGLE_API_KEY=""` in PowerShell DELETES the variable, so load_dotenv refills it
+  from .env and the run silently uses the key. Set it empty from Python instead (`os.environ[k] = ""`, then
+  `pytest.main(...)`): load_dotenv skips keys that exist, even empty ones.
+- Results 2026-12-18: no keys -> 199 passed, 26 skipped (all live). With the key (live Gemini) -> 225 passed, about 6 min.
+- Frontend `npm ci` fails with EPERM on Windows while `npm run dev` is running (Vite holds the rolldown .node file). Stop
+  the dev server first. The CI-style install/lint/build was verified on a clean copy: OK (bundle 227.84 kB).
+- `docs/RESUME.md` (git-ignored): bullets + a table of where every number comes from. Only report.md/test-run numbers.
+- Screenshot 08 (Langfuse) shows the account name, the Langfuse project id in the URL and the Windows taskbar; not secrets,
+  but public once pushed. Crop it if wanted.

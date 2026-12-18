@@ -6,6 +6,7 @@ both with fallback). Only get_chat_model is swapped for fakes. The older graph t
 models directly and skip that wiring, which is how the Step 3 retry bug went unnoticed.
 """
 import logging
+import os
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
@@ -41,7 +42,8 @@ def use_models(monkeypatch):
     return install
 
 
-def test_gemini_really_gets_one_retry():
+@pytest.mark.real_llm_client
+def test_gemini_really_gets_one_retry(monkeypatch):
     """The Step 3 bug: max_retries=1 meant 1 TOTAL attempt (no retry) for google-genai.
 
     Reads the config LangChain actually hands to the google-genai SDK. Uses a private
@@ -50,6 +52,11 @@ def test_gemini_really_gets_one_retry():
     """
     if settings.llm_provider != "google_genai":
         pytest.skip("checks the Gemini SDK's retry config")
+    # The client refuses to be BUILT without a key (CI has none). Building it makes no
+    # network call, so a dummy key is safe; a real key from .env is left alone.
+    if not os.getenv("GOOGLE_API_KEY"):
+        monkeypatch.setenv("GOOGLE_API_KEY", "dummy-key-never-sent")
+    llm.get_chat_model.cache_clear()  # build a fresh client with the key above
     request = llm.get_chat_model()._prepare_request([HumanMessage("hi")])
     assert request["config"].http_options.retry_options.attempts == llm.MAX_ATTEMPTS >= 2
 
