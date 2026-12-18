@@ -88,6 +88,8 @@ input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
   padding: 14px 20px;
   border-bottom: 1px solid var(--border);
 }
+.header-actions { display: flex; gap: 14px; align-items: center; }
+.header-actions button { padding: 6px 12px; }
 .chat-banner { padding: 10px 20px; font-size: 0.9rem; }
 .chat-banner.waiting_approval { background: var(--warn-bg); color: var(--warn-text); }
 .chat-banner.with_human { background: var(--ok-bg); color: var(--ok-text); }

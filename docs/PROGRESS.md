@@ -422,3 +422,8 @@
 - Empty chat shows 4 clickable examples (`EXAMPLES` in ChatPage.jsx): ORD-1026 status, ORD-1023 refund (may stop being
   refundable as seed dates shift), refund policy, talk to a person. Clicking one sends it at once.
 - AdminPage unchanged (its "Store" link to `#/` now opens the chat). Still no frontend unit tests (Vitest -> Step 12).
+- "New chat" button in the chat header (`startNewChat` in ChatPage.jsx): removes `mockshop.chatSessionId` from
+  localStorage and clears messages/status/error/input, no reload. No backend change: the next message is sent without a
+  session id, so the server creates a new session (old transcript stays in Postgres). Disabled while a reply is in
+  flight (it would bring the old session id back) and when there's nothing to clear; asks `window.confirm` first if a
+  refund is waiting or a human has the chat (that answer only shows in the old chat).

@@ -124,6 +124,23 @@ export default function ChatPage() {
     }
   }
 
+  // Start over without reloading. We only forget the session id in the browser: the server
+  // creates a NEW session when the next message arrives without one (same as a first visit).
+  // The old transcript stays in Postgres for staff. Clearing sessionId also makes React run the
+  // effects' cleanup, which stops polling and ignores any history request still in flight.
+  function startNewChat() {
+    // A pending refund decision is shown only in the old chat, so warn before leaving it.
+    if (status !== 'ok' && !window.confirm('Your current request is still open. Its answer will not appear in a new chat. Start a new chat anyway?')) {
+      return
+    }
+    localStorage.removeItem(SESSION_KEY)
+    setSessionId(null)
+    setMessages([])
+    setStatus('ok')
+    setError(null)
+    setInput('')
+  }
+
   function handleSubmit(e) {
     e.preventDefault() // a <form> submit would otherwise reload the page
     send(input)
@@ -140,7 +157,18 @@ export default function ChatPage() {
           <div className="brand">MockShop Support</div>
           <div className="muted small">Ask about an order or a refund</div>
         </div>
-        <a href="#/admin" className="muted-link small">Staff inbox</a>
+        <div className="header-actions">
+          {/* Disabled while a reply is on its way: that reply would bring the OLD session id back. */}
+          <button
+            type="button"
+            className="secondary small"
+            onClick={startNewChat}
+            disabled={sending || (messages.length === 0 && !sessionId)}
+          >
+            New chat
+          </button>
+          <a href="#/admin" className="muted-link small">Staff inbox</a>
+        </div>
       </header>
 
       {BANNERS[status] && <div className={`chat-banner ${status}`}>{BANNERS[status]}</div>}

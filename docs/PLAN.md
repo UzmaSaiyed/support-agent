@@ -256,6 +256,8 @@ Added while building:
   so failed cases can be filtered in Langfuse.
 - Fix after Step 11: the customer page is now a full-page chat (no floating bubble, centered column, works on
   mobile) with 4 clickable example questions when empty; `ChatWidget.jsx` -> `ChatPage.jsx`, `StorePage.jsx` removed.
+- "New chat" button in the chat header: forgets the session id in the browser (no reload, no new endpoint);
+  disabled while a reply is in flight, confirms first if a refund/human answer is still pending.
 
 ## Step 12: Polish for GitHub and resume
 - README: problem, architecture diagram (mermaid), features, screenshots/GIF, how to run,
