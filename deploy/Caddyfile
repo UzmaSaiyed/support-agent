@@ -1,0 +1,22 @@
+# Caddy = the only container reachable from the internet (ports 80 + 443). Step 13.
+#
+# {$API_DOMAIN} comes from the environment, e.g. 13-233-45-67.sslip.io (sslip.io turns the
+# name back into that IP, so we get a real DNS name without buying a domain). With a real
+# name, Caddy gets a free Let's Encrypt certificate by itself and renews it before it expires.
+# It also redirects http:// to https://. For a local test, API_DOMAIN=localhost makes Caddy
+# use its own local certificate instead (curl -k).
+{$API_DOMAIN} {
+	encode gzip
+
+	# Forward everything to the API container. Caddy adds X-Forwarded-For with the
+	# customer's IP and REPLACES any X-Forwarded-For the client sent, so a client can't
+	# fake its IP to dodge the per-IP rate limit.
+	reverse_proxy api:8000
+
+	header {
+		# Browsers remember: this host is HTTPS only.
+		Strict-Transport-Security "max-age=31536000"
+		# Don't advertise the server software.
+		-Server
+	}
+}

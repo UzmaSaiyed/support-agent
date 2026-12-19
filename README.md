@@ -145,6 +145,7 @@ no refund, but it asks for the amount even though the customer said "in full".
 | Frontend | React 19.3.1, Vite 8.4.3, plain CSS, oxlint |
 | Observability | Langfuse 5.3.0 (traces, scores), cost per conversation in Postgres |
 | Testing | pytest 9.2.0, 50-case eval harness, GitHub Actions |
+| Deploy | Docker (python 3.12 slim), docker compose, Caddy 2.11 (HTTPS), AWS EC2 + IAM role + S3 |
 
 ## How to run (Windows / PowerShell)
 
@@ -187,6 +188,20 @@ python -m evals.report           # regenerate evals/report.md
 
 Langfuse is optional: leave its keys empty and the bot works the same (cost is still stored in Postgres).
 
+## Deployment (AWS)
+
+One EC2 instance (t3.small, ap-south-1) runs the whole backend with `docker compose -f docker-compose.prod.yml`;
+the React app is a static website on S3. Full click-by-click guide, costs and teardown: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+- **Only Caddy is public** (ports 80/443, automatic Let's Encrypt HTTPS via an `sslip.io` name). Postgres, Redis,
+  the MCP server and the API have no published ports; the security group allows SSH from one IP only.
+  `tests/test_deploy_config.py` fails CI if a port or a secret slips in.
+- **No AWS keys anywhere.** The instance's IAM role may only read/write `pg/*` in a private backups bucket;
+  `deploy/backup_db.sh` uploads `pg_dump` there, `deploy/restore_check.sh` restores it into a fresh database and compares row counts.
+- **Secrets only in the server's `.env`** (`chmod 600`): not in git, not in the image (`.dockerignore`), not in the
+  frontend bundle (only the public API URL is baked in).
+- **Per-IP rate limit** on `/chat` (real client IP from Caddy's `X-Forwarded-For`), so a public URL can't burn the LLM quota.
+
 ## Project layout
 
 ```
@@ -202,7 +217,8 @@ evals/           50 cases (YAML), runner, code scoring, report.md, results/*.jso
 frontend/        React chat page + staff inbox
 scripts/         seed_db, CLIs, cost_report, draw_graph
 tests/           pytest suite (offline + live LLM tests)
-docs/            PLAN.md, PROGRESS.md, graph.md, images/
+deploy/          Caddyfile, backup/restore scripts, IAM + S3 policy templates, server .env template
+docs/            PLAN.md, PROGRESS.md, DEPLOY.md, graph.md, images/
 ```
 
 ## Design decisions
@@ -215,5 +231,5 @@ docs/            PLAN.md, PROGRESS.md, graph.md, images/
 
 ## Next steps
 
-- Deploy to AWS (EC2 + IAM role + S3 for the frontend and Postgres backups).
+- CloudFront in front of the S3 website (HTTPS for the page itself) and scheduled backups.
 - Add a tech-support agent with a vector-search knowledge base.

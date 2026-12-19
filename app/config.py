@@ -37,6 +37,9 @@ class Settings:
     session_ttl_seconds: int
     # Messages per minute per session before the API answers 429 Too Many Requests.
     rate_limit_per_minute: int
+    # Step 13: messages per minute from ONE IP address (all its sessions together). A new
+    # session is free to make, an IP isn't; this is what protects a public server.
+    rate_limit_per_ip_per_minute: int
     # Staff endpoints (approve refunds, close tickets) need header X-Admin-Key with this value.
     # Empty = staff endpoints are switched off (fail closed: no key never means "open to all").
     admin_api_key: str | None
@@ -90,6 +93,7 @@ settings = Settings(
     mcp_server_url=os.getenv("MCP_SERVER_URL", "http://127.0.0.1:8765/mcp"),
     session_ttl_seconds=int(os.getenv("SESSION_TTL_SECONDS") or 1800),  # 30 minutes
     rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE") or 20),
+    rate_limit_per_ip_per_minute=int(os.getenv("RATE_LIMIT_PER_IP_PER_MINUTE") or 30),
     admin_api_key=_optional("ADMIN_API_KEY"),
     # 5173 = Vite's dev server port.
     cors_origins=_csv("CORS_ORIGINS", "http://localhost:5173"),

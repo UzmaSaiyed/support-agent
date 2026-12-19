@@ -292,6 +292,18 @@ Done when:
 - Postgres/Redis can't be reached from the internet (checked from my laptop).
 - No secret or AWS key is in git, the Docker image, or the frontend bundle.
 - A backup is in S3 and can be restored into a fresh database.
+Added while building:
+- Per-IP rate limit on POST /chat (`RATE_LIMIT_PER_IP_PER_MINUTE`, default 30; Redis `rate_ip:{ip}:{minute}`),
+  checked before the per-session one. Client IP via Caddy's X-Forwarded-For + uvicorn `--proxy-headers`.
+- Caddy reverse proxy (only container with ports 80/443) with automatic Let's Encrypt HTTPS on an
+  `<ip-dashes>.sslip.io` name (`API_DOMAIN`); no domain to buy.
+- Elastic IP (stable name/cert/frontend URL across stop/start); `deploy/update_domain.sh` for running without one.
+- New env vars: `RATE_LIMIT_PER_IP_PER_MINUTE`, `API_DOMAIN`, `BACKUP_BUCKET`; server template `deploy/env.prod.example`.
+- `deploy/restore_check.sh` (restore into `shopdb_restore`, compare row counts), `deploy/*.json` policy templates.
+- `tests/test_deploy_config.py`: only Caddy publishes ports, no secrets file for caddy/postgres/redis,
+  .dockerignore/Dockerfile rules, no key-shaped strings tracked by git.
+- `.gitattributes`: LF line endings for shell scripts, Caddyfile, Dockerfile and prod compose.
+- EC2 credit specification "Standard" (no surprise t3 Unlimited charges).
 
 ## Bonus (only after Step 13)
 - Tech agent with `search_kb` over markdown FAQ files using a vector index (Chroma).

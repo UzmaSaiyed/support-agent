@@ -44,7 +44,7 @@ def make_client(r):
     """make_client(router_decisions, *agent_messages, ttl=, limit=) -> started TestClient."""
     clients = []
 
-    def make(decisions=(), *agent_messages, ttl=1800, limit=20, sessions=None):
+    def make(decisions=(), *agent_messages, ttl=1800, limit=20, ip_limit=30, sessions=None):
         def factory(checkpointer):
             return build_graph(
                 checkpointer,
@@ -54,7 +54,7 @@ def make_client(r):
                 summary_llm=fake_summary("Customer is angry about a late order."),
             )
 
-        store = sessions or SessionStore(r, ttl_seconds=ttl, rate_limit_per_minute=limit)
+        store = sessions or SessionStore(r, ttl_seconds=ttl, rate_limit_per_minute=limit, ip_rate_limit_per_minute=ip_limit)
         client = TestClient(create_app(factory, store))
         client.__enter__()  # runs the lifespan (startup)
         clients.append(client)
@@ -197,6 +197,28 @@ def test_rate_limit_returns_429(make_client):
         time.sleep(wait + 0.1)
     codes = [client.post("/chat", json={"session_id": sid, "message": "hi"}).status_code for _ in range(4)]
     assert codes == [200, 200, 200, 429]  # 4th refused WITHOUT calling the router (only 3 decisions)
+
+
+def _not_near_minute_end():
+    # Same reason as above: fixed-window counters reset at each clock minute.
+    if (wait := 60 - time.time() % 60) < 10:
+        time.sleep(wait + 0.1)
+
+
+def test_ip_rate_limit_counts_all_sessions_of_one_ip(make_client):
+    # Step 13: a script that sends NO session_id gets a new session (and a fresh per-session
+    # limit) every time. The per-IP limit still stops it.
+    client = make_client([OTHER] * 3, limit=20, ip_limit=3)
+    _not_near_minute_end()
+    codes = [client.post("/chat", json={"message": "hi"}).status_code for _ in range(4)]
+    assert codes == [200, 200, 200, 429]  # 4 different sessions, same IP
+
+
+def test_ip_rate_limit_is_per_ip(r):
+    store = SessionStore(r, ttl_seconds=60, rate_limit_per_minute=20, ip_rate_limit_per_minute=2)
+    _not_near_minute_end()
+    assert [store.hit_ip_rate_limit("203.0.113.7") for _ in range(3)] == [False, False, True]
+    assert store.hit_ip_rate_limit("198.51.100.9") is False  # another visitor is not blocked
 
 
 def test_second_message_while_first_is_running_gets_409(make_client, r):

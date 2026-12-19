@@ -1,0 +1,138 @@
+# Production stack for ONE EC2 machine (Step 13).
+#   docker compose -f docker-compose.prod.yml up -d --build
+# (the dev file docker-compose.yml only runs Postgres + Redis for your laptop.)
+#
+# Security rule of this file: ONLY caddy has `ports:`. Postgres, Redis, the MCP server and the
+# API are reachable only inside the private Docker network, by service name
+# (postgres:5432, redis:6379, mcp:8765, api:8000). tests/test_deploy_config.py checks this.
+#
+# Secrets: read from .env NEXT TO this file on the server (chmod 600, never in git or the image).
+# `${VAR}` below is filled in by compose from that same .env.
+# Own project name: the dev stack in this folder is "support-agent"; a different name means
+# different containers and volumes, so a local test of this file can't touch the dev database.
+name: support-agent-prod
+
+# Shared settings for the two containers made from OUR image (api + mcp).
+x-backend: &backend
+  build: .
+  image: support-agent-backend:latest
+  restart: unless-stopped
+  env_file: .env
+  # These override the laptop values in .env: inside Docker, the other services are found by
+  # their service NAME, not localhost.
+  environment:
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    REDIS_URL: redis://redis:6379/0
+    MCP_SERVER_URL: http://mcp:8765/mcp
+
+services:
+  postgres:
+    image: postgres:16.16  # same major/minor as dev, so pg_dump files move both ways
+    restart: unless-stopped
+    # Only the 3 variables Postgres needs; it never sees the Gemini/Langfuse keys.
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    # Small settings for a 2 GiB machine. Default max_connections (100) reserves memory we
+    # don't need: API pool (10) + MCP server + scripts fit easily in 40.
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=40"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data  # data survives container restarts and rebuilds
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    # NO ports: not reachable from the internet (or even from the EC2 host's network).
+
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    # Sessions, rate counters and locks all expire by themselves, so no disk persistence
+    # (--save ""): after a restart customers just start a new chat; conversations themselves
+    # live in Postgres. maxmemory caps RAM; volatile-lru drops the oldest keys WITH a TTL
+    # (all of ours have one) instead of crashing if it ever fills up.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "48mb", "--maxmemory-policy", "volatile-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  mcp:
+    <<: *backend
+    command: ["python", "-m", "app.mcp_server"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The slim image has no curl; a TCP connect is enough to know the server listens.
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('mcp', 8765), 2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  api:
+    <<: *backend
+    # CMD from the Dockerfile (uvicorn on 0.0.0.0:8000 with --proxy-headers).
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # The API loads its tools from the MCP server at startup and refuses to start without it.
+      mcp:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    # The ONLY published ports. 80 is needed for Let's Encrypt's check and the http->https
+    # redirect; 443 is the API over HTTPS.
+    ports:
+      - "80:80"
+      - "443:443"
+    # Caddy gets ONLY the domain name, no secrets (no env_file).
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates are kept here. Without this volume, every restart would ask Let's Encrypt
+      # for a new certificate and soon hit its rate limits.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

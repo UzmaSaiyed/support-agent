@@ -1,0 +1,23 @@
+# Files Docker must NOT send into the build (Step 13).
+# Most important: secrets. `COPY app/` can't pick up .env, but `COPY . .` in some future edit
+# could; listing it here makes that impossible.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws/
+
+# Big or useless in the image
+.venv/
+.git/
+.github/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+frontend/
+tests/
+evals/
+docs/
+deploy/
+*.md

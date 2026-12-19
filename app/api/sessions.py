@@ -15,6 +15,7 @@ message touches it, so it must be fast. Long-term data stays in Postgres.
 Keys (all expire by themselves, nothing to clean up):
     session:{id}         hash {thread_id, customer_email}       TTL = session_ttl
     rate:{id}:{minute}   counter of messages in that minute     TTL = 60 s
+    rate_ip:{ip}:{minute} counter of messages from one IP        TTL = 60 s (Step 13)
     lock:{id}            "a message of this session is running"  TTL = 120 s (safety)
 """
 import time
@@ -25,10 +26,17 @@ from redis.lock import Lock
 
 
 class SessionStore:
-    def __init__(self, client: redis.Redis, ttl_seconds: int, rate_limit_per_minute: int):
+    def __init__(
+        self,
+        client: redis.Redis,
+        ttl_seconds: int,
+        rate_limit_per_minute: int,
+        ip_rate_limit_per_minute: int = 30,
+    ):
         self.r = client
         self.ttl = ttl_seconds
         self.rate_limit = rate_limit_per_minute
+        self.ip_rate_limit = ip_rate_limit_per_minute
 
     @staticmethod
     def _key(session_id: str) -> str:
@@ -68,20 +76,35 @@ class SessionStore:
         """Seconds until the session expires (-2 = it doesn't exist). For tests/debugging."""
         return self.r.ttl(self._key(session_id))
 
-    def hit_rate_limit(self, session_id: str) -> bool:
-        """Count this message; True if the session sent more than the limit this minute.
+    def _count_this_minute(self, key_prefix: str) -> int:
+        """Add 1 to this clock minute's counter for key_prefix and return the new count.
 
-        Fixed window: one counter per (session, clock minute). INCR is atomic, so two
-        parallel requests can't both read "19" and both get through. The counter expires
-        on its own. Trade-off: up to 2x the limit can slip through around a minute boundary
+        Fixed window: one counter per (key, clock minute). INCR is atomic, so two parallel
+        requests can't both read "19" and both get through. The counter expires on its own.
+        Trade-off: up to 2x the limit can slip through around a minute boundary
         (20 at 12:00:59 + 20 at 12:01:00); fine for spam protection.
         """
-        key = f"rate:{session_id}:{int(time.time() // 60)}"
+        key = f"{key_prefix}:{int(time.time() // 60)}"
         pipe = self.r.pipeline()
         pipe.incr(key)
         pipe.expire(key, 60)
         count, _ = pipe.execute()
-        return count > self.rate_limit
+        return count
+
+    def hit_rate_limit(self, session_id: str) -> bool:
+        """Count this message; True if the session sent more than the limit this minute."""
+        return self._count_this_minute(f"rate:{session_id}") > self.rate_limit
+
+    def hit_ip_rate_limit(self, ip: str) -> bool:
+        """Count this message; True if this IP sent more than its limit this minute.
+
+        Step 13: the per-session limit alone is easy to dodge on a public server: a script just
+        leaves out session_id and gets a brand-new session (and a fresh limit) every time. The
+        IP is set by the network, not by the request body, so it's harder to change. Each
+        message can cost an LLM call, so this protects our Gemini quota/bill.
+        Limitation: people behind one office/college NAT share an IP, hence a higher limit.
+        """
+        return self._count_this_minute(f"rate_ip:{ip}") > self.ip_rate_limit
 
     def lock(self, session_id: str) -> Lock:
         """One message at a time per session.

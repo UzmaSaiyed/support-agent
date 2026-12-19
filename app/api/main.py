@@ -70,6 +70,7 @@ def create_app(build_graph_fn: GraphFactory | None = None, sessions: SessionStor
                 redis.Redis.from_url(settings.redis_url, decode_responses=True),
                 ttl_seconds=settings.session_ttl_seconds,
                 rate_limit_per_minute=settings.rate_limit_per_minute,
+                ip_rate_limit_per_minute=settings.rate_limit_per_ip_per_minute,
             )
             yield
         finally:

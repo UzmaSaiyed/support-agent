@@ -8,7 +8,7 @@ import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from langchain_core.messages import HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from redis.exceptions import LockError
@@ -34,12 +34,19 @@ ERROR_REPLY = "Sorry, something went wrong on our side. Please try again in a mo
 @router.post("/chat", response_model=ChatResponse)
 def chat(
     body: ChatRequest,
+    request: Request,
     graph: CompiledStateGraph = Depends(get_graph),
     sessions: SessionStore = Depends(get_sessions),
 ) -> ChatResponse:
     session_id = body.session_id or str(uuid.uuid4())
 
-    # Rate limit FIRST: a spammer must not cost us an LLM call (or even a DB read).
+    # Rate limits FIRST: a spammer must not cost us an LLM call (or even a DB read).
+    # Per IP (Step 13): request.client.host is the caller's IP. Behind Caddy, uvicorn's
+    # --proxy-headers takes it from X-Forwarded-For (only trusted because nothing but Caddy can
+    # reach the api container). Without it, every request would look like it came from Caddy.
+    client_ip = request.client.host if request.client else "unknown"
+    if sessions.hit_ip_rate_limit(client_ip):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many messages from your network. Please wait a minute.")
     if sessions.hit_rate_limit(session_id):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many messages. Please wait a minute.")
 

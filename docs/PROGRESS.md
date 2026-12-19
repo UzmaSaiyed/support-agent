@@ -14,7 +14,7 @@
 | 10. Tracing + cost | done (2026-12-16) | `app/observability.py` (Langfuse + UsageTracker), `conversation_metrics`, `scripts/cost_report.py` |
 | 11. Evaluation | done (2026-12-16) | `evals/`: 50 cases, code-scored, resumable, 429-aware; baseline 90% -> 98% after 2 prompt fixes |
 | 12. Polish | done (2026-12-18) | README (mermaid, 9 screenshots, eval table), GitHub Actions CI (no secrets), docs/RESUME.md (ignored) |
-| 13. Deploy to AWS (EC2 + IAM + S3) | not started | Added to PLAN.md after Step 6 (student version only) |
+| 13. Deploy to AWS (EC2 + IAM + S3) | in progress (code done 2026-12-19, AWS part next) | Dockerfile, prod compose + Caddy HTTPS, per-IP limit, backup/restore scripts, DEPLOY.md |
 
 ## Notes for later steps
 (Claude adds important decisions here: LLM provider, versions, gotchas.)
@@ -457,3 +457,28 @@
 - `docs/RESUME.md` (git-ignored): bullets + a table of where every number comes from. Only report.md/test-run numbers.
 - Screenshot 08 (Langfuse) shows the account name, the Langfuse project id in the URL and the Windows taskbar; not secrets,
   but public once pushed. Crop it if wanted.
+
+### From Step 13 (local part, 2026-12-19)
+- No new Python packages. Images pinned (checked on Docker Hub 2026-12-19): python:3.12.16-slim-trixie, postgres:16.16
+  (same as dev), redis:7.4.12-alpine, caddy:2.11.9-alpine. Server plugins: compose v5.8.1, buildx v0.39.1.
+- `docker-compose.prod.yml` project name is `support-agent-prod` ON PURPOSE: the dev stack in this folder is
+  `support-agent`, and the same name would share the `pgdata` volume (a local test would wipe the dev DB).
+- One image (`support-agent-backend`, 465 MB) runs api (default CMD), mcp (`python -m app.mcp_server`) and seed_db.
+  compose overrides DATABASE_URL/REDIS_URL/MCP_SERVER_URL with service names. FastMCP binding to host `mcp`
+  works (no MCP_BIND_HOST needed).
+- Measured locally after a real chat (docker stats): api 182 MB, mcp 71, postgres 35, caddy 14, redis 4.5 = ~305 MB.
+  So t3.micro WOULD fit at runtime (plus OS/Docker ~300 MB); t3.small chosen for building + headroom.
+- Per-IP limit checked live through Caddy: Redis key showed the client IP (Docker gateway locally), not Caddy's;
+  a fake `X-Forwarded-For` from the client was ignored (Caddy replaces it).
+- Secret checks done locally: image has no .env, history has no keys, none of the 5 real .env values found in
+  `docker save` output; frontend bundle (VITE_API_URL from the shell env, which beats frontend/.env) has none either.
+  Gotcha: my first image check word-split the values and reported false matches; compare whole values per variable.
+- Backup/restore scripts tested against the real prod postgres container with a fake `aws` (local folder): counts match.
+  Scripts read single values from .env with grep (never `source` it); BACKUP_BUCKET from the shell wins (for tests).
+- Python's `Path.write_text` on Windows writes CRLF; `.gitattributes` forces LF for *.sh, Caddyfile, Dockerfile and
+  the prod compose (CRLF bash scripts fail on Linux).
+- `frontend/node_modules` was missing; `npm ci` restored it from the lockfile. `frontend/dist` currently holds a
+  build for https://localhost: rebuild with the real URL before uploading.
+- Tests: 239 passed (`pytest -q`, about 4 min).
+- AWS part: follow docs/DEPLOY.md. Live prices checked 2026-12-19 (Mumbai): t3.small $0.0224/h, t3.micro $0.0112/h,
+  gp3 $0.0912/GB-month, public IPv4 $0.005/h.

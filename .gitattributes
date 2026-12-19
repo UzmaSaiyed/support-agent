@@ -1,0 +1,6 @@
+# Shell scripts and the Caddyfile run on Linux (EC2): always LF line endings, even when
+# checked out on Windows. A CRLF script fails on Linux with "$'\r': command not found".
+*.sh text eol=lf
+deploy/Caddyfile text eol=lf
+Dockerfile text eol=lf
+docker-compose.prod.yml text eol=lf
